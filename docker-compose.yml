@@ -1,0 +1,15 @@
+services:
+  terminusdb:
+    image: terminusdb/terminusdb-server:v12
+    container_name: terminusdb
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6363:6363"   # localhost only
+    environment:
+      # Local dev password. Bound to 127.0.0.1; change for anything beyond localhost.
+      TERMINUSDB_ADMIN_PASS: root
+    volumes:
+      - terminusdb_storage:/app/terminusdb/storage
+
+volumes:
+  terminusdb_storage:
