@@ -16,6 +16,9 @@ func setupCmdDB(t *testing.T) {
 		t.Skipf("TerminusDB not reachable at %s — start it: docker compose up -d", c.cfg.URL)
 	}
 	t.Setenv("AGLOG_DB", "aglog_cmd_test")
+	// Rebuild the client AFTER the env override: the first one points at the
+	// real default DB, so deleting with it would destroy admin/agentlog.
+	c = NewClient(LoadConfig())
 	_ = c.DeleteDB()
 	if err := CmdInit(nil); err != nil {
 		t.Fatalf("CmdInit: %v", err)
@@ -98,5 +101,35 @@ func TestLogCommand(t *testing.T) {
 	// missing required flags
 	if err := CmdLog([]string{"--kind", "verify"}); err == nil {
 		t.Fatal("expected error for missing --summary")
+	}
+}
+
+func TestKnowCommand(t *testing.T) {
+	setupCmdDB(t)
+	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Cert Manager"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdLog([]string{"--kind", "investigate", "--summary", "tested CEL validation"}); err != nil {
+		t.Fatal(err)
+	}
+	st, _, _ := ReadState()
+	// know with --about and automatic discovered_in from state
+	if err := CmdKnow([]string{"CEL `self` is scoped per-value", "--about", "cert-manager, approver-policy"}); err != nil {
+		t.Fatal(err)
+	}
+	st, _, _ = ReadState()
+	kdocs, err := NewClient(LoadConfig()).KnowledgeDocs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(kdocs) != 1 {
+		t.Fatalf("expected 1 knowledge, got %d", len(kdocs))
+	}
+	got := kdocs[0]
+	if got.Statement() != "CEL `self` is scoped per-value" {
+		t.Fatalf("bad statement: %q", got.Statement())
+	}
+	if got.DiscoveredIn() != st.LastActivityID || len(got.About()) != 2 {
+		t.Fatalf("discovered_in/about not linked: %+v", got)
 	}
 }

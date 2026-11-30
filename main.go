@@ -39,8 +39,10 @@ func main() {
 		err = internal.CmdSession(os.Args[2:])
 	case "log":
 		err = internal.CmdLog(os.Args[2:])
+	case "know":
+		err = internal.CmdKnow(os.Args[2:])
 	// Remaining dispatch lines are uncommented as each command lands
-	// (Tasks 12-18), keeping main green at every commit.
+	// (Tasks 13-18), keeping main green at every commit.
 	default:
 		fmt.Fprint(os.Stderr, usageText)
 		os.Exit(2)
