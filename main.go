@@ -49,6 +49,8 @@ func main() {
 		err = internal.CmdReview(os.Args[2:])
 	case "workstream":
 		err = internal.CmdWorkstream(os.Args[2:])
+	case "graph":
+		err = internal.CmdGraph(os.Args[2:])
 	// Remaining dispatch lines are uncommented as each command lands
 	// (Tasks 13-18), keeping main green at every commit.
 	default:
