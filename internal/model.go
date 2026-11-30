@@ -1,0 +1,275 @@
+package internal
+
+import "encoding/json"
+
+// Typed document model. All layers above the client consume these types
+// (Engineering standards → Encapsulation). map[string]any exists only inside
+// the client wire layer and in outbound payload literals. Each type owns its
+// wire representation: parse* ingests a raw document, Raw()/MarshalJSON emit it.
+
+// Document is the interface implemented by every stored graph document type.
+type Document interface {
+	ID() string
+	Type() string
+}
+
+// --- Agent ---
+
+type Agent struct {
+	id, name, description string
+}
+
+func (d Agent) ID() string          { return d.id }
+func (d Agent) Type() string        { return "Agent" }
+func (d Agent) Name() string       { return d.name }
+func (d Agent) Description() string { return d.description }
+
+func parseAgent(raw map[string]any) Agent {
+	return Agent{id: str(raw, "@id"), name: str(raw, "name"), description: str(raw, "description")}
+}
+
+func (d Agent) Raw() map[string]any {
+	raw := map[string]any{"@type": "Agent", "@id": d.id, "name": d.name}
+	if d.description != "" {
+		raw["description"] = d.description
+	}
+	return raw
+}
+
+func (d Agent) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
+
+// --- Project ---
+
+type Project struct {
+	id, name, description, status, startedAt string
+}
+
+func (d Project) ID() string           { return d.id }
+func (d Project) Type() string         { return "Project" }
+func (d Project) Name() string         { return d.name }
+func (d Project) Description() string  { return d.description }
+func (d Project) Status() string       { return d.status }
+func (d Project) StartedAt() string    { return d.startedAt }
+
+func parseProject(raw map[string]any) Project {
+	return Project{id: str(raw, "@id"), name: str(raw, "name"), description: str(raw, "description"),
+		status: str(raw, "status"), startedAt: str(raw, "started_at")}
+}
+
+func (d Project) Raw() map[string]any {
+	raw := map[string]any{"@type": "Project", "@id": d.id, "name": d.name}
+	if d.description != "" {
+		raw["description"] = d.description
+	}
+	if d.status != "" {
+		raw["status"] = d.status
+	}
+	if d.startedAt != "" {
+		raw["started_at"] = d.startedAt
+	}
+	return raw
+}
+
+func (d Project) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
+
+// --- Session ---
+
+type Session struct {
+	id, agentID, projectID, startedAt, endedAt, summary, cwd string
+}
+
+func (d Session) ID() string        { return d.id }
+func (d Session) Type() string      { return "Session" }
+func (d Session) AgentID() string   { return d.agentID }
+func (d Session) ProjectID() string { return d.projectID }
+func (d Session) StartedAt() string  { return d.startedAt }
+func (d Session) EndedAt() string   { return d.endedAt }
+func (d Session) Summary() string   { return d.summary }
+func (d Session) CWD() string       { return d.cwd }
+
+func parseSession(raw map[string]any) Session {
+	return Session{id: str(raw, "@id"), agentID: str(raw, "agent"), projectID: str(raw, "project"),
+		startedAt: str(raw, "started_at"), endedAt: str(raw, "ended_at"),
+		summary: str(raw, "summary"), cwd: str(raw, "cwd")}
+}
+
+func (d Session) Raw() map[string]any {
+	raw := map[string]any{"@type": "Session", "@id": d.id, "agent": d.agentID}
+	if d.projectID != "" {
+		raw["project"] = d.projectID
+	}
+	if d.startedAt != "" {
+		raw["started_at"] = d.startedAt
+	}
+	if d.endedAt != "" {
+		raw["ended_at"] = d.endedAt
+	}
+	if d.summary != "" {
+		raw["summary"] = d.summary
+	}
+	if d.cwd != "" {
+		raw["cwd"] = d.cwd
+	}
+	return raw
+}
+
+func (d Session) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
+
+// --- Activity ---
+
+type Activity struct {
+	id, kind, summary, detail, at, sessionID, partOf string
+	mentions, produced, relatedTo                    []string
+}
+
+func (d Activity) ID() string         { return d.id }
+func (d Activity) Type() string       { return "Activity" }
+func (d Activity) Kind() string       { return d.kind }
+func (d Activity) Summary() string    { return d.summary }
+func (d Activity) Detail() string     { return d.detail }
+func (d Activity) At() string         { return d.at }
+func (d Activity) SessionID() string  { return d.sessionID }
+func (d Activity) PartOf() string     { return d.partOf }
+func (d Activity) Mentions() []string { return d.mentions }
+func (d Activity) Produced() []string { return d.produced }
+func (d Activity) RelatedTo() []string { return d.relatedTo }
+
+func parseActivity(raw map[string]any) Activity {
+	return Activity{id: str(raw, "@id"), kind: str(raw, "kind"), summary: str(raw, "summary"),
+		detail: str(raw, "detail"), at: str(raw, "at"), sessionID: str(raw, "session"),
+		partOf: str(raw, "part_of"), mentions: idList(raw, "mentions"),
+		produced: idList(raw, "produced"), relatedTo: idList(raw, "related_to")}
+}
+
+func (d Activity) Raw() map[string]any {
+	raw := map[string]any{"@type": "Activity", "@id": d.id, "kind": d.kind, "summary": d.summary,
+		"at": d.at, "session": d.sessionID, "mentions": d.mentions, "produced": d.produced}
+	if d.detail != "" {
+		raw["detail"] = d.detail
+	}
+	if d.partOf != "" {
+		raw["part_of"] = d.partOf
+	}
+	if d.relatedTo != nil {
+		raw["related_to"] = d.relatedTo
+	}
+	return raw
+}
+
+func (d Activity) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
+
+// --- Concept ---
+
+type Concept struct {
+	id, label, description string
+}
+
+func (d Concept) ID() string          { return d.id }
+func (d Concept) Type() string        { return "Concept" }
+func (d Concept) Label() string       { return d.label }
+func (d Concept) Description() string { return d.description }
+
+func parseConcept(raw map[string]any) Concept {
+	return Concept{id: str(raw, "@id"), label: str(raw, "label"), description: str(raw, "description")}
+}
+
+func (d Concept) Raw() map[string]any {
+	raw := map[string]any{"@type": "Concept", "@id": d.id, "label": d.label}
+	if d.description != "" {
+		raw["description"] = d.description
+	}
+	return raw
+}
+
+func (d Concept) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
+
+// --- Knowledge ---
+
+type Knowledge struct {
+	id, statement, detail, at, discoveredIn, supersedes string
+	about                                               []string
+}
+
+func (d Knowledge) ID() string           { return d.id }
+func (d Knowledge) Type() string         { return "Knowledge" }
+func (d Knowledge) Statement() string    { return d.statement }
+func (d Knowledge) Detail() string      { return d.detail }
+func (d Knowledge) At() string           { return d.at }
+func (d Knowledge) DiscoveredIn() string { return d.discoveredIn }
+func (d Knowledge) About() []string      { return d.about }
+func (d Knowledge) Supersedes() string   { return d.supersedes }
+
+func parseKnowledge(raw map[string]any) Knowledge {
+	return Knowledge{id: str(raw, "@id"), statement: str(raw, "statement"), detail: str(raw, "detail"),
+		at: str(raw, "at"), discoveredIn: str(raw, "discovered_in"), supersedes: str(raw, "supersedes"),
+		about: idList(raw, "about")}
+}
+
+func (d Knowledge) Raw() map[string]any {
+	raw := map[string]any{"@type": "Knowledge", "@id": d.id, "statement": d.statement,
+		"at": d.at, "about": d.about}
+	if d.detail != "" {
+		raw["detail"] = d.detail
+	}
+	if d.discoveredIn != "" {
+		raw["discovered_in"] = d.discoveredIn
+	}
+	if d.supersedes != "" {
+		raw["supersedes"] = d.supersedes
+	}
+	return raw
+}
+
+func (d Knowledge) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
+
+// --- Artifact ---
+
+type Artifact struct {
+	id, path, kind, at string
+}
+
+func (d Artifact) ID() string   { return d.id }
+func (d Artifact) Type() string { return "Artifact" }
+func (d Artifact) Path() string { return d.path }
+func (d Artifact) Kind() string { return d.kind }
+func (d Artifact) At() string   { return d.at }
+
+func parseArtifact(raw map[string]any) Artifact {
+	return Artifact{id: str(raw, "@id"), path: str(raw, "path"), kind: str(raw, "kind"), at: str(raw, "at")}
+}
+
+func (d Artifact) Raw() map[string]any {
+	raw := map[string]any{"@type": "Artifact", "@id": d.id, "path": d.path}
+	if d.kind != "" {
+		raw["kind"] = d.kind
+	}
+	if d.at != "" {
+		raw["at"] = d.at
+	}
+	return raw
+}
+
+func (d Artifact) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
+
+// activitiesAfter keeps activities whose At() is missing or >= cutoff
+// (RFC 3339 strings compare lexically).
+func activitiesAfter(in []Activity, cutoff string) []Activity {
+	out := []Activity{}
+	for _, a := range in {
+		if a.At() == "" || a.At() >= cutoff {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// knowledgeAfter keeps knowledge items whose At() is missing or >= cutoff.
+func knowledgeAfter(in []Knowledge, cutoff string) []Knowledge {
+	out := []Knowledge{}
+	for _, k := range in {
+		if k.At() == "" || k.At() >= cutoff {
+			out = append(out, k)
+		}
+	}
+	return out
+}
