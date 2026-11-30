@@ -3,6 +3,7 @@ package internal
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 )
 
@@ -15,6 +16,17 @@ type State struct {
 	Project        string `json:"project"`
 	ProjectID      string `json:"project_id"`
 	LastActivityID string `json:"last_activity_id,omitempty"`
+	// Ended is stamped by `aglog session end`: the session document is
+	// closed, and log/know must refuse to attach to it. A new
+	// `aglog session start` overwrites the state and clears it.
+	Ended bool `json:"ended,omitempty"`
+}
+
+// errEndedSession is the shared refusal log/know raise when the state file
+// references an already-ended session, so a closed session can never
+// silently accumulate documents.
+func errEndedSession(id string) error {
+	return fmt.Errorf("session %s has ended (run aglog session start to begin a new session)", id)
 }
 
 func ReadState() (State, bool, error) {

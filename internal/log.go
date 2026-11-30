@@ -4,7 +4,13 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"slices"
+	"strings"
 )
+
+// activityKinds is the fixed Activity kind vocabulary (alphabetical for
+// deterministic error messages).
+var activityKinds = []string{"decide", "document", "fix", "implement", "investigate", "verify"}
 
 // CmdLog records one Activity in the current (or --session) session.
 func CmdLog(args []string) error {
@@ -24,6 +30,9 @@ func CmdLog(args []string) error {
 	if *kind == "" || *summary == "" {
 		return errors.New("log requires --kind and --summary")
 	}
+	if !slices.Contains(activityKinds, *kind) {
+		return fmt.Errorf("unknown kind %q (allowed: %s)", *kind, strings.Join(activityKinds, ", "))
+	}
 
 	st, found, err := ReadState()
 	if err != nil {
@@ -33,6 +42,9 @@ func CmdLog(args []string) error {
 	if sid == "" {
 		if !found {
 			return errors.New("no active session in this directory (aglog session start first)")
+		}
+		if st.Ended {
+			return errEndedSession(st.SessionID)
 		}
 		sid = st.SessionID
 	}

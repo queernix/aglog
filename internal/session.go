@@ -92,6 +92,12 @@ func sessionEnd(args []string) error {
 	if err := c.Replace(doc, st.Agent, "session end"); err != nil {
 		return err
 	}
+	// Keep the state file but mark the session ended so a later
+	// log/know refuses with a pointed error instead of silently attaching.
+	st.Ended = true
+	if err := WriteState(st); err != nil {
+		return err
+	}
 	fmt.Println("ended " + st.SessionID)
 	return nil
 }

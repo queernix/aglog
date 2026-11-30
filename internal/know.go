@@ -36,6 +36,9 @@ func CmdKnow(args []string) error {
 	if err != nil {
 		return err
 	}
+	if found && st.Ended {
+		return errEndedSession(st.SessionID)
+	}
 	agent := st.Agent
 	if agent == "" {
 		agent = "aglog"

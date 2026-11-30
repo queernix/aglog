@@ -60,6 +60,100 @@ func TestSessionStartEnd(t *testing.T) {
 	}
 }
 
+func TestEndedSessionGuardsLogAndKnow(t *testing.T) {
+	setupCmdDB(t)
+	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Ended Guard"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdSession([]string{"end"}); err != nil {
+		t.Fatal(err)
+	}
+	// log must refuse to silently attach to the ended session
+	err := CmdLog([]string{"--kind", "investigate", "--summary", "after end"})
+	if err == nil || !strings.Contains(err.Error(), "aglog session start") {
+		t.Fatalf("log after end: err=%v, want error pointing at aglog session start", err)
+	}
+	// know must refuse too
+	err = CmdKnow([]string{"a lesson"})
+	if err == nil || !strings.Contains(err.Error(), "aglog session start") {
+		t.Fatalf("know after end: err=%v, want error pointing at aglog session start", err)
+	}
+	// nothing was silently recorded against the ended session
+	acts, err := NewClient(LoadConfig()).Activities()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(acts) != 0 {
+		t.Fatalf("ended session accumulated %d activities", len(acts))
+	}
+	// recovery: a fresh session start re-enables log
+	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Ended Guard Two"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdLog([]string{"--kind", "document", "--summary", "new session works"}); err != nil {
+		t.Fatalf("log after fresh start: %v", err)
+	}
+}
+
+func TestEnsureConceptKeepsOriginalLabel(t *testing.T) {
+	setupCmdDB(t)
+	c := NewClient(LoadConfig())
+	id, err := EnsureConcept(c, "Machine Learning")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != "Concept/machine-learning" {
+		t.Fatalf("id = %q, want Concept/machine-learning (slug stays the @id)", id)
+	}
+	doc, found, err := c.GetOne(id)
+	if err != nil || !found {
+		t.Fatalf("concept missing: found=%v err=%v", found, err)
+	}
+	if got := str(doc, "label"); got != "Machine Learning" {
+		t.Fatalf("label = %q, want the original text %q", got, "Machine Learning")
+	}
+	// dedupe still keys on the slug id — no vocabulary fork
+	id2, err := EnsureConcept(c, "machine learning")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id2 != id {
+		t.Fatalf("dedupe broken: %q vs %q", id2, id)
+	}
+}
+
+func TestLogRejectsUnknownKind(t *testing.T) {
+	setupCmdDB(t)
+	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Kind Guard"}); err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(LoadConfig())
+	before, err := c.Activities()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = CmdLog([]string{"--kind", "bogus", "--summary", "should not record"})
+	if err == nil {
+		t.Fatal("expected unknown-kind error")
+	}
+	if !strings.Contains(err.Error(), "allowed") || !strings.Contains(err.Error(), "investigate") {
+		t.Fatalf("error should list the allowed kinds: %v", err)
+	}
+	after, err := c.Activities()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(before) {
+		t.Fatalf("unknown kind created a document: %d -> %d activities", len(before), len(after))
+	}
+	// every documented kind stays accepted
+	for _, k := range []string{"decide", "document", "fix", "implement", "investigate", "verify"} {
+		if err := CmdLog([]string{"--kind", k, "--summary", "ok " + k}); err != nil {
+			t.Fatalf("valid kind %q rejected: %v", k, err)
+		}
+	}
+}
+
 func TestLogCommand(t *testing.T) {
 	setupCmdDB(t)
 	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Slurm Stats"}); err != nil {
