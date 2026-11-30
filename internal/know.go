@@ -1,0 +1,80 @@
+package internal
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"strings"
+)
+
+// CmdKnow records a durable lesson (Knowledge). discovered_in defaults to the
+// current session's last activity.
+func CmdKnow(args []string) error {
+	fs := flag.NewFlagSet("know", flag.ExitOnError)
+	about := fs.String("about", "", "comma-separated concept labels")
+	detail := fs.String("detail", "", "detail payload: file path, or - for stdin")
+	supersedes := fs.String("supersedes", "", "Knowledge id this replaces")
+	in := fs.String("in", "", "Activity id this was discovered in (default: last logged activity)")
+	// flag stops at the first non-flag argument, but the documented usage puts
+	// the statement first (`aglog know "stmt" --about a,b`); move leading
+	// positionals after the flags so both orders parse.
+	i := 0
+	for i < len(args) && !strings.HasPrefix(args[i], "-") {
+		i++
+	}
+	args = append(args[i:], args[:i]...)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	rest := fs.Args()
+	if len(rest) != 1 || rest[0] == "" {
+		return errors.New(`usage: aglog know "statement" [--about a,b]`)
+	}
+	statement := strings.TrimSpace(rest[0])
+
+	st, found, err := ReadState()
+	if err != nil {
+		return err
+	}
+	agent := st.Agent
+	if agent == "" {
+		agent = "aglog"
+	}
+
+	c := NewClient(LoadConfig())
+	aboutIDs, err := EnsureConcepts(c, splitCSV(*about))
+	if err != nil {
+		return err
+	}
+	detailStr, err := readDetail(*detail)
+	if err != nil {
+		return err
+	}
+
+	doc := map[string]any{
+		"@type":     "Knowledge",
+		"statement": statement,
+		"at":        nowUTC(),
+		"about":     aboutIDs, // required Set
+	}
+	if detailStr != "" {
+		doc["detail"] = detailStr
+	}
+	if *supersedes != "" {
+		doc["supersedes"] = *supersedes
+	}
+	disc := *in
+	if disc == "" && found {
+		disc = st.LastActivityID
+	}
+	if disc != "" {
+		doc["discovered_in"] = disc
+	}
+
+	ids, err := c.Post([]map[string]any{doc}, agent, "know: "+truncate(statement, 80), false)
+	if err != nil {
+		return err
+	}
+	fmt.Println(ids[0])
+	return nil
+}
