@@ -179,3 +179,25 @@ func TestLinkCommand(t *testing.T) {
 		t.Fatal("expected unknown-predicate error")
 	}
 }
+
+func TestCollectWorkstream(t *testing.T) {
+	setupCmdDB(t)
+	_ = CmdSession([]string{"start", "--agent", "hermes", "--project", "Scope One"})
+	_ = CmdLog([]string{"--kind", "implement", "--summary", "in scope one"})
+	_ = CmdSession([]string{"start", "--agent", "hermes", "--project", "Scope Two"})
+	_ = CmdLog([]string{"--kind", "fix", "--summary", "in scope two"})
+
+	d, err := CollectWorkstream(NewClient(LoadConfig()), "Project/scope-one", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Sessions) != 1 || len(d.Activities) != 1 {
+		t.Fatalf("scoping leaked across projects: %+v", d)
+	}
+	if d.Activities[0].Summary() != "in scope one" {
+		t.Fatalf("wrong activity: %+v", d.Activities[0])
+	}
+	if _, err := CollectWorkstream(NewClient(LoadConfig()), "Project/missing", 0); err == nil {
+		t.Fatal("expected not-found error")
+	}
+}
