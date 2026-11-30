@@ -78,3 +78,90 @@ func mustGetwd() string {
 	d, _ := os.Getwd()
 	return d
 }
+
+// EnsureAgent returns the Agent id, creating the document when absent.
+func EnsureAgent(c *Client, name string) (string, error) {
+	id := "Agent/" + Slugify(name)
+	_, found, err := c.GetOne(id)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		if _, err := c.Post([]map[string]any{{"@type": "Agent", "@id": id, "name": name}}, "aglog", "ensure agent "+name, false); err != nil {
+			return "", err
+		}
+	}
+	return id, nil
+}
+
+// EnsureProject returns the Project id, creating it when absent (desc only used at creation).
+func EnsureProject(c *Client, name, desc string) (string, error) {
+	id := "Project/" + Slugify(name)
+	_, found, err := c.GetOne(id)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		doc := map[string]any{"@type": "Project", "@id": id, "name": name, "started_at": nowUTC()}
+		if desc != "" {
+			doc["description"] = desc
+		}
+		if _, err := c.Post([]map[string]any{doc}, "aglog", "ensure project "+name, false); err != nil {
+			return "", err
+		}
+	}
+	return id, nil
+}
+
+// EnsureConcept returns the Concept id; label is normalized so agents cannot fork the vocabulary.
+func EnsureConcept(c *Client, label string) (string, error) {
+	slug := Slugify(label)
+	if slug == "" {
+		return "", nil // skip empty labels silently
+	}
+	id := "Concept/" + slug
+	_, found, err := c.GetOne(id)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		if _, err := c.Post([]map[string]any{{"@type": "Concept", "@id": id, "label": slug}}, "aglog", "ensure concept "+slug, false); err != nil {
+			return "", err
+		}
+	}
+	return id, nil
+}
+
+// EnsureConcepts ensures a batch and returns their ids.
+func EnsureConcepts(c *Client, labels []string) ([]string, error) {
+	ids := make([]string, 0, len(labels))
+	for _, l := range labels {
+		id, err := EnsureConcept(c, l)
+		if err != nil {
+			return nil, err
+		}
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// EnsureArtifact returns the Artifact id, creating it when absent.
+func EnsureArtifact(c *Client, path, kind string) (string, error) {
+	id := ArtifactID(path)
+	_, found, err := c.GetOne(id)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		doc := map[string]any{"@type": "Artifact", "@id": id, "path": path, "at": nowUTC()}
+		if kind != "" {
+			doc["kind"] = kind
+		}
+		if _, err := c.Post([]map[string]any{doc}, "aglog", "ensure artifact "+path, false); err != nil {
+			return "", err
+		}
+	}
+	return id, nil
+}
