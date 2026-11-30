@@ -19,6 +19,9 @@ type Client struct {
 }
 
 func NewClient(cfg Config) *Client {
+	// A trailing slash on the base URL would double every request path
+	// (http://host//api/...); trim it once here.
+	cfg.URL = strings.TrimSuffix(cfg.URL, "/")
 	return &Client{cfg: cfg, hc: &http.Client{Timeout: 30 * time.Second}}
 }
 

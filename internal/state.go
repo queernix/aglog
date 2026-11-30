@@ -37,5 +37,23 @@ func WriteState(st State) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(StateFile, b, 0o600)
+	// Atomic write: create a temp file in the same directory (same
+	// filesystem → rename is atomic), then rename over the state file. A
+	// crash mid-write can never leave a truncated .aglog-session.json.
+	tmp, err := os.CreateTemp(".", StateFile+"*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	// os.CreateTemp creates 0o600 files; rename preserves the mode.
+	return os.Rename(tmpName, StateFile)
 }

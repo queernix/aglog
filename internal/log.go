@@ -54,6 +54,12 @@ func CmdLog(args []string) error {
 		}
 		artifactIDs = append(artifactIDs, id)
 	}
+	// "produced" is a required Set: it must serialize as [] (never null)
+	// even when --artifacts is unset. mentions/about come from
+	// EnsureConcepts, which already returns a non-nil empty slice.
+	if artifactIDs == nil {
+		artifactIDs = []string{}
+	}
 
 	detailStr, err := readDetail(*detail)
 	if err != nil {
@@ -82,6 +88,9 @@ func CmdLog(args []string) error {
 	ids, err := c.Post([]map[string]any{doc}, agent, fmt.Sprintf("%s: %s", *kind, *summary), false)
 	if err != nil {
 		return err
+	}
+	if len(ids) == 0 {
+		return errors.New("log: server returned no document ids")
 	}
 	if found {
 		st.LastActivityID = ids[0]

@@ -58,6 +58,9 @@ func sessionStart(args []string) error {
 	if err != nil {
 		return err
 	}
+	if len(ids) == 0 {
+		return errors.New("session start: server returned no document ids")
+	}
 	if err := WriteState(State{SessionID: ids[0], Agent: *agent, Project: *project, ProjectID: projectID}); err != nil {
 		return err
 	}

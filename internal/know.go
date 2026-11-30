@@ -75,6 +75,9 @@ func CmdKnow(args []string) error {
 	if err != nil {
 		return err
 	}
+	if len(ids) == 0 {
+		return errors.New("know: server returned no document ids")
+	}
 	fmt.Println(ids[0])
 	return nil
 }
