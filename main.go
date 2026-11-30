@@ -41,6 +41,8 @@ func main() {
 		err = internal.CmdLog(os.Args[2:])
 	case "know":
 		err = internal.CmdKnow(os.Args[2:])
+	case "link":
+		err = internal.CmdLink(os.Args[2:])
 	// Remaining dispatch lines are uncommented as each command lands
 	// (Tasks 13-18), keeping main green at every commit.
 	default:
