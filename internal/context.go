@@ -89,6 +89,14 @@ func ContextReport(knowledge []Knowledge, activities []Activity, concepts []Conc
 func CmdContext(args []string) error {
 	fs := flag.NewFlagSet("context", flag.ExitOnError)
 	count := fs.Int("count", 10, "max hits per section")
+	// flag stops at the first non-flag argument, but the documented usage puts
+	// the query first (`aglog context "query" --count 3`); move leading
+	// positionals after the flags so both orders parse.
+	i := 0
+	for i < len(args) && !strings.HasPrefix(args[i], "-") {
+		i++
+	}
+	args = append(args[i:], args[:i]...)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
