@@ -45,3 +45,24 @@ func TestBuildGraph(t *testing.T) {
 		t.Fatalf("empty graph JSON must be arrays, got: %s", b)
 	}
 }
+
+// TestBuildGraphDiscoveredInDirection pins the discovered_in edge direction
+// (spec §3.2: edge direction = triple direction — source is the subject,
+// target the object; Knowledge is the subject of discovered_in).
+func TestBuildGraphDiscoveredInDirection(t *testing.T) {
+	knowledge := []Knowledge{parseKnowledge(map[string]any{"@id": "Knowledge/k1",
+		"statement": "ElapsedRaw is seconds", "at": "2026-11-29T10:05:00Z",
+		"discovered_in": "Activity/a1", "about": []any{}})}
+	g := BuildGraph(nil, nil, nil, nil, knowledge, nil, nil)
+	want := "Knowledge/k1|discovered_in|Activity/a1"
+	for _, l := range g.Links {
+		if l.Rel != "discovered_in" {
+			continue
+		}
+		if got := l.Source + "|" + l.Rel + "|" + l.Target; got != want {
+			t.Fatalf("discovered_in direction: got %s, want %s (source must be the subject)", got, want)
+		}
+		return
+	}
+	t.Fatalf("no discovered_in link emitted in %+v", g.Links)
+}

@@ -81,7 +81,7 @@ func BuildGraph(agents []Agent, projects []Project, sessions []Session, activiti
 		}
 	}
 	for _, k := range knowledge {
-		link(k.DiscoveredIn(), "discovered_in", k.ID())
+		link(k.ID(), "discovered_in", k.DiscoveredIn())
 		for _, t := range k.About() {
 			link(k.ID(), "about", t)
 		}
