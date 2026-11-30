@@ -31,19 +31,19 @@ func allowedPredicates() string {
 func ApplyLink(c *Client, subject, pred, object, author string) (string, error) {
 	isSet, ok := predicateCardinality[pred]
 	if !ok {
-		return "", fmt.Errorf("unknown predicate %q (allowed: %s)", pred, allowedPredicates())
+		return "", sentinelErrorf(ErrPredicateNotAllowed, "unknown predicate %q (allowed: %s)", pred, allowedPredicates())
 	}
 	doc, found, err := c.GetOne(subject)
 	if err != nil {
 		return "", err
 	}
 	if !found {
-		return "", fmt.Errorf("subject %s not found", subject)
+		return "", sentinelErrorf(ErrNotFound, "subject %s not found", subject)
 	}
 	if _, found, err := c.GetOne(object); err != nil {
 		return "", err
 	} else if !found {
-		return "", fmt.Errorf("object %s not found", object)
+		return "", sentinelErrorf(ErrNotFound, "object %s not found", object)
 	}
 	if isSet {
 		cur := idList(doc, pred)

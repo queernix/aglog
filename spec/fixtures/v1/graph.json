@@ -21,14 +21,29 @@
       "label": "fix: fixed parser regex"
     },
     {
+      "id": "Activity/a2",
+      "type": "Activity",
+      "label": "implement: built csv export of usage"
+    },
+    {
       "id": "Knowledge/k1",
       "type": "Knowledge",
       "label": "ElapsedRaw is seconds"
     },
     {
+      "id": "Knowledge/k2",
+      "type": "Knowledge",
+      "label": "sacct Elapsed counts wall-clock seconds"
+    },
+    {
       "id": "Concept/sacct",
       "type": "Concept",
       "label": "sacct"
+    },
+    {
+      "id": "Artifact/report-csv",
+      "type": "Artifact",
+      "label": "report.csv"
     }
   ],
   "links": [
@@ -53,9 +68,44 @@
       "rel": "mentions"
     },
     {
+      "source": "Activity/a2",
+      "target": "Session/s1",
+      "rel": "session"
+    },
+    {
+      "source": "Activity/a2",
+      "target": "Activity/a1",
+      "rel": "part_of"
+    },
+    {
+      "source": "Activity/a2",
+      "target": "Artifact/report-csv",
+      "rel": "produced"
+    },
+    {
+      "source": "Activity/a2",
+      "target": "Activity/a1",
+      "rel": "related_to"
+    },
+    {
       "source": "Knowledge/k1",
       "target": "Activity/a1",
       "rel": "discovered_in"
+    },
+    {
+      "source": "Knowledge/k2",
+      "target": "Activity/a2",
+      "rel": "discovered_in"
+    },
+    {
+      "source": "Knowledge/k2",
+      "target": "Concept/sacct",
+      "rel": "about"
+    },
+    {
+      "source": "Knowledge/k2",
+      "target": "Knowledge/k1",
+      "rel": "supersedes"
     }
   ]
 }

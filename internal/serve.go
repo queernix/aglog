@@ -1,7 +1,9 @@
 package internal
 
 import (
+	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -58,20 +60,29 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 	}
 	auth := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if token != "" && r.Header.Get("Authorization") != "Bearer "+token {
-				writeErr(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
-				return
+			if token != "" {
+				// Constant-time token compare (crypto/subtle) — the secret
+				// must not leak through early-exit string comparison. The
+				// scheme prefix is not secret material; a plain HasPrefix
+				// check keeps "Bearer <token>" the only accepted form.
+				const prefix = "Bearer "
+				h := r.Header.Get("Authorization")
+				if !strings.HasPrefix(h, prefix) ||
+					subtle.ConstantTimeCompare([]byte(strings.TrimPrefix(h, prefix)), []byte(token)) != 1 {
+					writeErr(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
+					return
+				}
 			}
 			next(w, r)
 		}
 	}
 	get := func(r *http.Request, k string) string { return r.URL.Query().Get(k) }
 	// days parses the days query parameter strictly (spec §3.2: non-integer
-	// values are treated as 0). strconv.Atoi, not fmt.Sscanf — Sscanf
-	// silently partial-parses "7abc" to 7; Atoi rejects it.
+	// AND negative values are treated as 0). strconv.Atoi, not fmt.Sscanf —
+	// Sscanf silently partial-parses "7abc" to 7; Atoi rejects it.
 	days := func(r *http.Request) int {
 		n, err := strconv.Atoi(get(r, "days"))
-		if err != nil {
+		if err != nil || n < 0 {
 			return 0
 		}
 		return n
@@ -140,7 +151,7 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 		}
 		d, err := CollectWorkstream(c, projectID, days(r))
 		if err != nil {
-			if strings.Contains(err.Error(), "not found") {
+			if errors.Is(err, ErrNotFound) {
 				writeErr(w, http.StatusNotFound, "not_found", err.Error())
 			} else {
 				writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
@@ -158,7 +169,7 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 		}
 		d, err := CollectWorkstream(c, projectID, days(r))
 		if err != nil {
-			if strings.Contains(err.Error(), "not found") {
+			if errors.Is(err, ErrNotFound) {
 				writeErr(w, http.StatusNotFound, "not_found", err.Error())
 			} else {
 				writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
@@ -179,6 +190,9 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 	}))
 
 	mux.HandleFunc("POST /api/v1/link", auth(func(w http.ResponseWriter, r *http.Request) {
+		// 1 MiB body cap (spec §3.1 robustness): oversized requests fail as
+		// 400 bad_request instead of being buffered in full.
+		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		var req struct {
 			Subject   string `json:"subject"`
 			Predicate string `json:"predicate"`
@@ -195,10 +209,12 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 		}
 		result, err := ApplyLink(c, req.Subject, req.Predicate, req.Object, req.Author)
 		if err != nil {
+			// Sentinel matching (spec §3.1) — never message text: a DB error
+			// whose text happens to contain "not found" is a server error.
 			switch {
-			case strings.Contains(err.Error(), "unknown predicate"):
+			case errors.Is(err, ErrPredicateNotAllowed):
 				writeErr(w, http.StatusBadRequest, "predicate_not_allowed", err.Error())
-			case strings.Contains(err.Error(), "not found"):
+			case errors.Is(err, ErrNotFound):
 				writeErr(w, http.StatusNotFound, "not_found", err.Error())
 			default:
 				writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
@@ -222,5 +238,16 @@ func CmdServe(args []string) error {
 	c := NewClient(LoadConfig())
 	addr := fmt.Sprintf("127.0.0.1:%d", *port)
 	fmt.Printf("aglog serve: http://%s\n", addr)
-	return http.ListenAndServe(addr, BuildMux(c, *token))
+	// Explicit timeouts: a desktop-local CLI server, but still not willing to
+	// let a stuck peer hold a connection open forever. No graceful-shutdown
+	// signal handling — serve is a foreground tool; Ctrl-C is the shutdown.
+	srv := &http.Server{
+		Addr:              addr,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		Handler:           BuildMux(c, *token),
+	}
+	return srv.ListenAndServe()
 }

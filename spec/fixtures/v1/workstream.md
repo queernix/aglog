@@ -1,7 +1,7 @@
 # Workstream: xdmod
 _portal_
 
-_1 session(s), 1 activities, 1 lesson(s) — generated 2026-11-30T12:00:00Z
+_1 session(s), 2 activities, 2 lesson(s) — generated 2026-11-30T12:00:00Z
 
 ## Sessions
 
@@ -15,6 +15,14 @@ _1 session(s), 1 activities, 1 lesson(s) — generated 2026-11-30T12:00:00Z
 - mentions: Concept/sacct
 - id: Activity/a1
 
+### 2026-11-29T11:00 — implement: built csv export of usage
+- artifacts: Artifact/report-csv
+- id: Activity/a2
+
 ## Knowledge
 
 - [Knowledge/k1] ElapsedRaw is seconds
+
+- [Knowledge/k2] sacct Elapsed counts wall-clock seconds
+  - about: Concept/sacct
+  - supersedes: Knowledge/k1
