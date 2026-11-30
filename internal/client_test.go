@@ -40,3 +40,61 @@ func TestClientDBLifecycle(t *testing.T) {
 		t.Fatal("db should be gone")
 	}
 }
+
+func TestClientDocuments(t *testing.T) {
+	c := testClient(t)
+	if err := c.CreateDB("aglog test", "throwaway"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ApplySchema(SchemaDocs()); err != nil {
+		t.Fatal(err)
+	}
+	// idempotent re-apply
+	if err := c.ApplySchema(SchemaDocs()); err != nil {
+		t.Fatalf("schema re-apply failed: %v", err)
+	}
+	classes, err := c.ListSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The schema graph always contains one @context doc; count Class docs.
+	n := 0
+	for _, d := range classes {
+		if typeOf(d) == "Class" {
+			n++
+		}
+	}
+	if n != len(SchemaDocs()) {
+		t.Fatalf("expected %d schema classes, got %d", len(SchemaDocs()), n)
+	}
+
+	// insert (supplied id) + list + getone
+	ids, err := c.Post([]map[string]any{{"@type": "Agent", "@id": "Agent/hermes", "name": "hermes"}}, "tester", "unit insert", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 || ids[0] != "Agent/hermes" {
+		t.Fatalf("unexpected ids: %v", ids)
+	}
+	docs, err := c.List("Agent")
+	if err != nil || len(docs) != 1 || str(docs[0], "name") != "hermes" {
+		t.Fatalf("list: %v %v", docs, err)
+	}
+	doc, found, err := c.GetOne("Agent/hermes")
+	if err != nil || !found || str(doc, "name") != "hermes" {
+		t.Fatalf("getone: %v %v %v", doc, found, err)
+	}
+	if _, found, _ := c.GetOne("Agent/missing"); found {
+		t.Fatal("missing doc reported found")
+	}
+
+	// replace
+	doc["description"] = "the local agent"
+	if err := c.Replace(doc, "tester", "unit replace"); err != nil {
+		t.Fatal(err)
+	}
+	doc2, _, _ := c.GetOne("Agent/hermes")
+	if str(doc2, "description") != "the local agent" {
+		t.Fatalf("replace did not stick: %v", doc2)
+	}
+}
