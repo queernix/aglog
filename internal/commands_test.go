@@ -133,3 +133,49 @@ func TestKnowCommand(t *testing.T) {
 		t.Fatalf("discovered_in/about not linked: %+v", got)
 	}
 }
+
+func TestLinkCommand(t *testing.T) {
+	setupCmdDB(t)
+	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Link Test"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = CmdLog([]string{"--kind", "investigate", "--summary", "first"})
+	_ = CmdLog([]string{"--kind", "fix", "--summary", "second"})
+	st, _, _ := ReadState()
+	c := NewClient(LoadConfig())
+	acts, err := c.Activities()
+	if err != nil || len(acts) != 2 {
+		t.Fatalf("expected 2 activities, got %d (err %v)", len(acts), err)
+	}
+	other := acts[0].ID()
+	if other == st.LastActivityID {
+		other = acts[1].ID()
+	}
+	// Set append
+	if err := CmdLink([]string{st.LastActivityID, "related_to", other}); err != nil {
+		t.Fatal(err)
+	}
+	related := func() []string {
+		as, _ := c.Activities()
+		for _, a := range as {
+			if a.ID() == st.LastActivityID {
+				return a.RelatedTo()
+			}
+		}
+		return nil
+	}
+	if rel := related(); len(rel) != 1 || rel[0] != other {
+		t.Fatalf("related_to not linked: %v", rel)
+	}
+	// idempotent re-link
+	if err := CmdLink([]string{st.LastActivityID, "related_to", other}); err != nil {
+		t.Fatal(err)
+	}
+	if rel := related(); len(rel) != 1 {
+		t.Fatalf("duplicate edge: %v", rel)
+	}
+	// unknown predicate rejected
+	if err := CmdLink([]string{st.LastActivityID, "hates", other}); err == nil {
+		t.Fatal("expected unknown-predicate error")
+	}
+}
