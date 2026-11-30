@@ -1,0 +1,48 @@
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"aglog/internal"
+)
+
+const usageText = `aglog — agent activity knowledge graph (TerminusDB)
+
+Usage:
+  aglog init                                     create db + apply schema (idempotent)
+  aglog session start --agent A --project P [flags]
+  aglog session end
+  aglog log --kind K --summary S [--detail F|-] [--mentions a,b] [--artifacts p,...]
+            [--related-to id,...] [--part-of id] [--session id]
+  aglog know "statement" [--about a,b] [--detail F|-] [--supersedes id] [--in id]
+  aglog link <subject-id> <predicate> <object-id>
+  aglog context "query" [--count N]
+  aglog review [--days N]
+  aglog workstream [--project P] [--days N]
+  aglog graph [--days N]
+  aglog serve [--port 8787] [--token SECRET]
+
+Env: AGLOG_URL AGLOG_USER AGLOG_KEY AGLOG_ACCOUNT AGLOG_DB
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usageText)
+		os.Exit(2)
+	}
+	var err error
+	switch os.Args[1] {
+	case "init":
+		err = internal.CmdInit(os.Args[2:])
+	// Remaining dispatch lines are uncommented as each command lands
+	// (Tasks 10-18), keeping main green at every commit.
+	default:
+		fmt.Fprint(os.Stderr, usageText)
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "aglog: "+err.Error())
+		os.Exit(1)
+	}
+}
