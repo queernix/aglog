@@ -78,7 +78,7 @@ All timestamps are RFC 3339 UTC (`2026-11-30T14:22:33Z`). Document ids are aglog
 | `GET /review` | `days` | **`7`** | same default as the CLI's `aglog review`; explicit values (including `0`) are honored as written |
 | `POST /link` | body fields | — | `subject`, `predicate`, `object` required (missing → 400 `bad_request`); `author` optional, defaults server-side |
 
-Non-integer `days` values are treated as `0`.
+Non-integer and negative `days` values are treated as `0`.
 
 #### `GET /api/v1/meta`
 Server status ping. Cheap; safe to poll (≥ 5 s intervals).
@@ -337,6 +337,7 @@ Both MUST consume `spec/fixtures/v1` in client tests and pass the same behaviora
 
 **Change log**
 - 2026-11-30 (1.0 draft, pre-release): clarification pass — §3.1 error-envelope scope made explicit (matched endpoints only; mux-level 404/405 exempt), §3.2 parameter-defaults table added, §3.2 review example hint aligned with implementation text, §3.3 rewritten as an explicit fixture inventory (adds `graph-empty`, `doc`, `projects`, `workstream.md`, `link`, and the remaining error envelopes; `server_error` excluded as not deterministically emittable). Fixture set corrected pre-release: `discovered_in` edges emit in triple direction per §3.2 (Knowledge is the source). No clients have shipped; no `/api/v2` bump required. All changes additive or clarifying within v1.
+- 2026-11-30 (1.0 draft, pre-release): §3.2 days rule extended — negative values are clamped to `0` alongside non-integer values (robustness batch; no shape changes).
 
 ## 9. References
 
