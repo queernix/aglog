@@ -117,7 +117,10 @@ func EnsureProject(c *Client, name, desc string) (string, error) {
 	return id, nil
 }
 
-// EnsureConcept returns the Concept id; label is normalized so agents cannot fork the vocabulary.
+// EnsureConcept returns the Concept id. The Slugify'd label is the @id, so
+// differently-capitalized mentions dedupe onto one document and agents
+// cannot fork the vocabulary; the ORIGINAL text is stored as the
+// human-readable label.
 func EnsureConcept(c *Client, label string) (string, error) {
 	slug := Slugify(label)
 	if slug == "" {
@@ -129,7 +132,7 @@ func EnsureConcept(c *Client, label string) (string, error) {
 		return "", err
 	}
 	if !found {
-		if _, err := c.Post([]map[string]any{{"@type": "Concept", "@id": id, "label": slug}}, "aglog", "ensure concept "+slug, false); err != nil {
+		if _, err := c.Post([]map[string]any{{"@type": "Concept", "@id": id, "label": label}}, "aglog", "ensure concept "+slug, false); err != nil {
 			return "", err
 		}
 	}
