@@ -255,3 +255,37 @@ func (c *Client) ListSchema() ([]map[string]any, error) {
 	}
 	return docs, nil
 }
+
+// listAs fetches one document type and parses it into the typed model.
+func listAs[T Document](c *Client, docType string, parse func(map[string]any) T) ([]T, error) {
+	raw, err := c.List(docType)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]T, 0, len(raw))
+	for _, r := range raw {
+		out = append(out, parse(r))
+	}
+	return out, nil
+}
+
+// Agents returns every Agent document, parsed into the typed model.
+func (c *Client) Agents() ([]Agent, error) { return listAs(c, "Agent", parseAgent) }
+
+// Projects returns every Project document, parsed into the typed model.
+func (c *Client) Projects() ([]Project, error) { return listAs(c, "Project", parseProject) }
+
+// Sessions returns every Session document, parsed into the typed model.
+func (c *Client) Sessions() ([]Session, error) { return listAs(c, "Session", parseSession) }
+
+// Activities returns every Activity document, parsed into the typed model.
+func (c *Client) Activities() ([]Activity, error) { return listAs(c, "Activity", parseActivity) }
+
+// KnowledgeDocs returns every Knowledge document, parsed into the typed model.
+func (c *Client) KnowledgeDocs() ([]Knowledge, error) { return listAs(c, "Knowledge", parseKnowledge) }
+
+// Concepts returns every Concept document, parsed into the typed model.
+func (c *Client) Concepts() ([]Concept, error) { return listAs(c, "Concept", parseConcept) }
+
+// Artifacts returns every Artifact document, parsed into the typed model.
+func (c *Client) Artifacts() ([]Artifact, error) { return listAs(c, "Artifact", parseArtifact) }

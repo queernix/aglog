@@ -79,6 +79,10 @@ func mustGetwd() string {
 	return d
 }
 
+func timeNowUTCAddDays(days int) string {
+	return time.Now().UTC().AddDate(0, 0, days).Format(time.RFC3339)
+}
+
 // EnsureAgent returns the Agent id, creating the document when absent.
 func EnsureAgent(c *Client, name string) (string, error) {
 	id := "Agent/" + Slugify(name)
