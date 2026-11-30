@@ -46,7 +46,7 @@ The Aglog desktop application is the human-facing inspector for the agent activi
 
 - Base URL: scheme+host+port of the server; all endpoints under `/api/v1/`.
 - Transport: HTTP/1.1 on `127.0.0.1` by default. JSON bodies, UTF-8, `Content-Type: application/json` for all endpoints except `/workstream` (`text/markdown; charset=utf-8`).
-- **Auth:** none by default. Server flag `--token <secret>` MAY require `Authorization: Bearer <secret>`; clients MUST send it when configured and MUST surface 401 as a configuration error.
+- **Auth:** none by default. Server flag `--token <secret>` MAY require `Authorization: Bearer <token>`; clients MUST send it when configured and MUST surface 401 as a configuration error.
 - **Versioning:** breaking changes bump the path to `/api/v2/`. `v1` responses are stable per this spec. Servers add fields only additively; clients MUST ignore unknown fields.
 - **Errors:** non-2xx responses carry a JSON body:
 
@@ -55,12 +55,30 @@ The Aglog desktop application is the human-facing inspector for the agent activi
 ```
 
   Codes: `bad_request`, `unauthorized`, `not_found`, `predicate_not_allowed`, `server_error`. Clients MUST render `message` verbatim in error states.
+- **Envelope scope:** the JSON error envelope applies to responses from matched `/api/v1/` endpoints. Unmatched paths and unsupported methods return the Go `net/http` ServeMux defaults (plain-text 404/405); clients MUST NOT rely on those bodies.
 
 - **No CORS:** native clients don't need it; the server MUST NOT add CORS headers (no web clients are supported anymore).
 
 ### 3.2 Endpoints
 
 All timestamps are RFC 3339 UTC (`2026-11-30T14:22:33Z`). Document ids are aglog ids (`Concept/cert-manager`). Document field names are exactly the aglog schema property names (`kind`, `summary`, `at`, `session`, `mentions`, `produced`, `related_to`, `part_of`, `statement`, `detail`, `discovered_in`, `about`, `supersedes`, `label`, `path`, `name`, `description`, `status`, `started_at`, `ended_at`, `cwd`, `agent`, `project`). Required Set-valued fields always appear as arrays (possibly empty).
+
+**Parameter defaults (normative):**
+
+| Endpoint | Parameter | Omitted / empty | Notes |
+|---|---|---|---|
+| `GET /graph` | `days` | `0` = all time | `N>0` limits Activity/Knowledge recency |
+| `GET /graph` | `project` | all projects | restricts to the project's sessions/activities/knowledge |
+| `GET /doc` | `id` | — | required; missing → 400 `bad_request` |
+| `GET /projects` | — | — | no parameters |
+| `GET /timeline` | `project` | — | required; missing → 400 `bad_request` |
+| `GET /timeline` | `days` | `0` = all | |
+| `GET /workstream` | `project` | — | required; missing → 400 `bad_request` |
+| `GET /workstream` | `days` | `0` = all | |
+| `GET /review` | `days` | **`7`** | same default as the CLI's `aglog review`; explicit values (including `0`) are honored as written |
+| `POST /link` | body fields | — | `subject`, `predicate`, `object` required (missing → 400 `bad_request`); `author` optional, defaults server-side |
+
+Non-integer `days` values are treated as `0`.
 
 #### `GET /api/v1/meta`
 Server status ping. Cheap; safe to poll (≥ 5 s intervals).
@@ -120,7 +138,7 @@ The deterministic curation report as structured findings (same computation as th
       "hint": "Backfill mentions", "suggested_predicate": "mentions",
       "suggested_object": null, "severity": "info" },
     { "kind": "stale_project", "subject": "Project/rev-cfg", "label": "rev-cfg",
-      "hint": "No session in window", "suggested_predicate": null,
+      "hint": "No session in the last 7 days", "suggested_predicate": null,
       "suggested_object": null, "severity": "info" }
   ]
 }
@@ -141,7 +159,27 @@ Response (200):
 
 ### 3.3 Conformance fixtures
 
-The server's test suite MUST emit golden JSON responses for each endpoint (empty graph, populated graph, error cases) into `spec/fixtures/v1/*.json`. Every native implementation MUST decode these fixtures in its own client tests. This is the mechanical consistency check across platforms.
+The server's test suite MUST emit golden responses for every endpoint into `spec/fixtures/v1/`. Every native implementation MUST decode these fixtures in its own client tests. This is the mechanical consistency check across platforms.
+
+**Fixture inventory (normative):**
+
+| File | Content | Endpoint |
+|---|---|---|
+| `meta.json` | server status object | `GET /meta` |
+| `graph.json` | populated graph (every node type and every `link.rel` the fixture data exercises) | `GET /graph` |
+| `graph-empty.json` | empty database: `"nodes": []`, `"links": []` | `GET /graph` |
+| `doc.json` | one raw document, aglog-schema field names verbatim | `GET /doc` |
+| `projects.json` | id/name array, sorted by name | `GET /projects` |
+| `timeline.json` | structured workstream data | `GET /timeline` |
+| `workstream.md` | canonical markdown export (the one non-JSON golden; compared byte-wise) | `GET /workstream` |
+| `review.json` | findings object with `window_days: 7` | `GET /review` |
+| `link.json` | `{ "result": "linked" }` | `POST /link` |
+| `error-not-found.json` | 404 `not_found` envelope | errors |
+| `error-bad-request.json` | 400 `bad_request` envelope | errors |
+| `error-unauthorized.json` | 401 `unauthorized` envelope | errors |
+| `error-predicate-not-allowed.json` | 400 `predicate_not_allowed` envelope | errors |
+
+Rules: fixtures are generated deterministically (fixed clock, in-memory documents, no live server, no network) and committed with the server; a server change that alters any response shape MUST update the fixtures in the same commit (§8). `server_error` has no fixture — it is not deterministically emittable without fault injection; clients exercise it with locally stubbed payloads. JSON fixtures MUST decode with every platform client; `workstream.md` MUST round-trip byte-identically.
 
 ---
 
@@ -296,6 +334,9 @@ Both MUST consume `spec/fixtures/v1` in client tests and pass the same behaviora
 - This spec is versioned; API breaking changes → `/api/v2/` + spec 2.0. Additive fields don't bump.
 - Fixture files are part of the spec; server PRs that change response shapes MUST update fixtures and note it.
 - A platform implementation claims "Aglog Desktop 1.0 conformant" when: FR-1…FR-20 verified, fixtures pass, §5 matrix honored, and its platform checklist (§6.4-style) is documented in the repo.
+
+**Change log**
+- 2026-11-30 (1.0 draft, pre-release): clarification pass — §3.1 error-envelope scope made explicit (matched endpoints only; mux-level 404/405 exempt), §3.2 parameter-defaults table added, §3.2 review example hint aligned with implementation text, §3.3 rewritten as an explicit fixture inventory (adds `graph-empty`, `doc`, `projects`, `workstream.md`, `link`, and the remaining error envelopes; `server_error` excluded as not deterministically emittable). Fixture set corrected pre-release: `discovered_in` edges emit in triple direction per §3.2 (Knowledge is the source). No clients have shipped; no `/api/v2` bump required. All changes additive or clarifying within v1.
 
 ## 9. References
 
