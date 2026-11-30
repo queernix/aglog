@@ -56,3 +56,47 @@ func TestSessionStartEnd(t *testing.T) {
 		t.Fatal("expected error for missing --project")
 	}
 }
+
+func TestLogCommand(t *testing.T) {
+	setupCmdDB(t)
+	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Slurm Stats"}); err != nil {
+		t.Fatal(err)
+	}
+	err := CmdLog([]string{"--kind", "investigate", "--summary", "read sacct docs",
+		"--mentions", "sacct, Job Efficiency", "--artifacts", "/tmp/dump.csv"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _, _ := ReadState()
+	if !strings.HasPrefix(st.LastActivityID, "Activity/") {
+		t.Fatalf("last_activity_id not recorded: %+v", st)
+	}
+	// concepts were ensured with normalized labels
+	c := NewClient(LoadConfig())
+	if _, found, _ := c.GetOne("Concept/sacct"); !found {
+		t.Fatal("Concept/sacct missing")
+	}
+	if _, found, _ := c.GetOne("Concept/job-efficiency"); !found {
+		t.Fatal("Concept/job-efficiency missing (label normalization)")
+	}
+	if _, found, _ := c.GetOne(ArtifactID("/tmp/dump.csv")); !found {
+		t.Fatal("Artifact missing")
+	}
+	acts, err := c.Activities()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var act Activity
+	for _, a := range acts {
+		if a.ID() == st.LastActivityID {
+			act = a
+		}
+	}
+	if act.Kind() != "investigate" || len(act.Mentions()) != 2 {
+		t.Fatalf("bad activity doc: %+v", act)
+	}
+	// missing required flags
+	if err := CmdLog([]string{"--kind", "verify"}); err == nil {
+		t.Fatal("expected error for missing --summary")
+	}
+}
