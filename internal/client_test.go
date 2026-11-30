@@ -14,10 +14,26 @@ func testClient(t *testing.T) *Client {
 	if !c.Ping() {
 		t.Skipf("TerminusDB not reachable at %s — start it: docker compose up -d", c.cfg.URL)
 	}
-	c.cfg.DB = fmt.Sprintf("aglog_test_%d", time.Now().UnixNano()%1000)
+	c.cfg.DB = fmt.Sprintf("aglog_test_%d", timeNowNanos())
 	_ = c.DeleteDB() // ignore: may not exist
 	t.Cleanup(func() { _ = c.DeleteDB() })
 	return c
+}
+
+// timeNowNanos is collision-proof: the full UnixNano value makes two
+// concurrent/sequential test clients sharing a DB name effectively
+// impossible (the old UnixNano%1000 collided ~1 in 1000 runs).
+func timeNowNanos() int64 { return time.Now().UnixNano() }
+
+// TestTestClientsGetDistinctDBs pins the helper's collision-proof contract.
+// (The old %1000 suffix made the underlying flake a 1-in-1000 event, so a
+// failing RED was not reproducible — this test pins the fixed behavior.)
+func TestTestClientsGetDistinctDBs(t *testing.T) {
+	c1 := testClient(t)
+	c2 := testClient(t)
+	if c1.cfg.DB == c2.cfg.DB {
+		t.Fatalf("two test clients collided on DB name %q", c1.cfg.DB)
+	}
 }
 
 func TestClientDBLifecycle(t *testing.T) {
