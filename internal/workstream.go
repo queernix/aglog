@@ -17,7 +17,11 @@ type WorkstreamData struct {
 	Knowledge  []Knowledge `json:"knowledge"`
 }
 
-func errProjectNotFound(id string) error { return fmt.Errorf("project %s not found", id) }
+// errProjectNotFound reports a missing (or non-Project) id; wraps ErrNotFound
+// so the serve layer maps it to 404 via errors.Is, not message matching.
+func errProjectNotFound(id string) error {
+	return sentinelErrorf(ErrNotFound, "project %s not found", id)
+}
 
 // CollectWorkstream gathers a project's sessions, activities and knowledge,
 // sorted per spec §3.2 (/timeline). days filters activities+knowledge only.

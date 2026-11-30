@@ -3,7 +3,10 @@ package internal
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -151,6 +154,80 @@ func TestServeEndpoints(t *testing.T) {
 	}
 }
 
+// TestSentinelErrors pins the sentinel contract the serve layer depends on:
+// domain errors match errors.Is, their message texts stay byte-stable, and
+// unrelated errors — even ones whose text contains "not found" — match
+// nothing. That last property is the whole point of the refactor: message
+// matching mapped any DB error containing "not found" to 404.
+func TestSentinelErrors(t *testing.T) {
+	// errProjectNotFound wraps ErrNotFound with the exact legacy message.
+	err := errProjectNotFound("Project/missing")
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatal("errProjectNotFound must match ErrNotFound")
+	}
+	if err.Error() != "project Project/missing not found" {
+		t.Fatalf("message text must stay stable, got %q", err.Error())
+	}
+	// Unknown predicate wraps ErrPredicateNotAllowed (nil client is fine —
+	// the check fires before any client use, as TestWriteFixtures relies on).
+	_, err = ApplyLink(nil, "Activity/a1", "hates", "Concept/sacct", "")
+	if !errors.Is(err, ErrPredicateNotAllowed) {
+		t.Fatal("unknown-predicate error must match ErrPredicateNotAllowed")
+	}
+	want := `unknown predicate "hates" (allowed: about, agent, discovered_in, mentions, part_of, produced, project, related_to, session, supersedes)`
+	if err.Error() != want {
+		t.Fatalf("message text must stay stable (fixture contract):\n got %q\nwant %q", err.Error(), want)
+	}
+	// A plain error — even one mentioning "not found" in its text — must
+	// match neither sentinel.
+	plain := errors.New(`get Concept/x: HTTP 500: {"error":"document not found in schema"}`)
+	if errors.Is(plain, ErrNotFound) {
+		t.Fatal("plain error containing 'not found' must not match ErrNotFound")
+	}
+	if errors.Is(plain, ErrPredicateNotAllowed) {
+		t.Fatal("plain error must not match ErrPredicateNotAllowed")
+	}
+	// The sentinels themselves are distinct values.
+	if errors.Is(ErrNotFound, ErrPredicateNotAllowed) || errors.Is(ErrPredicateNotAllowed, ErrNotFound) {
+		t.Fatal("sentinels must be distinct")
+	}
+}
+
+// TestApplyLinkSentinelsLive pins the ErrNotFound wrapping of ApplyLink's
+// subject/object miss paths against the live database.
+func TestApplyLinkSentinelsLive(t *testing.T) {
+	setupCmdDB(t)
+	c := NewClient(LoadConfig())
+	subject, err := EnsureConcept(c, "sentinel-subject")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ApplyLink(c, "Activity/does-not-exist", "mentions", subject, "")
+	if !errors.Is(err, ErrNotFound) || err.Error() != "subject Activity/does-not-exist not found" {
+		t.Fatalf("subject miss: %v", err)
+	}
+	_, err = ApplyLink(c, subject, "mentions", "Concept/does-not-exist", "")
+	if !errors.Is(err, ErrNotFound) || err.Error() != "object Concept/does-not-exist not found" {
+		t.Fatalf("object miss: %v", err)
+	}
+	// transport errors must NOT match ErrNotFound even though the client
+	// talks to a dead URL — that path belongs to 500 server_error.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadURL := "http://" + l.Addr().String()
+	l.Close()
+	deadRes, deadErr := ApplyLink(NewClient(Config{URL: deadURL, User: "a", Key: "b", Account: "a", DB: "d"}),
+		"Activity/x", "mentions", "Concept/y", "")
+	if deadErr == nil || deadRes != "" {
+		t.Fatal("expected transport error against dead URL")
+	}
+	if errors.Is(deadErr, ErrNotFound) || errors.Is(deadErr, ErrPredicateNotAllowed) {
+		t.Fatalf("transport error must not match any sentinel: %v", deadErr)
+	}
+}
+
 // TestReviewDefaultWindow pins the /review default window (spec §3.2:
 // days defaults to 7 — the same default as the CLI's `aglog review`).
 func TestReviewDefaultWindow(t *testing.T) {
@@ -161,27 +238,196 @@ func TestReviewDefaultWindow(t *testing.T) {
 	}
 }
 
-// TestWriteFixtures regenerates the Desktop API conformance fixtures
-// (spec §3.3). Deterministic: in-memory documents, fixed clock, no server.
-// Run: AGLOG_WRITE_FIXTURES=1 go test ./internal/ -run TestWriteFixtures
-func TestWriteFixtures(t *testing.T) {
-	if os.Getenv("AGLOG_WRITE_FIXTURES") == "" {
-		t.Skip("set AGLOG_WRITE_FIXTURES=1 to regenerate Desktop API fixtures")
+// TestServeNegativeDays pins the spec §3.2 clamp "non-integer and negative
+// days values are treated as 0": ?days=-5 must not put the staleness cutoff
+// in the future (which would flag every sessioned project stale).
+func TestServeNegativeDays(t *testing.T) {
+	ts := serveSetup(t)
+	// RED before the clamp: -5 was honored verbatim → `"window_days": -5`.
+	code, body := httpBody(t, ts.URL+"/api/v1/review?days=-5")
+	if code != 200 || !strings.Contains(body, `"window_days": 0`) {
+		t.Fatalf("review days=-5 must clamp to window_days 0: %d %s", code, body)
 	}
+	// /graph?days=-5 behaves as all-time (FetchGraph only filters days > 0).
+	code, body = httpBody(t, ts.URL+"/api/v1/graph?days=-5")
+	if code != 200 || !strings.Contains(body, "Activity/") {
+		t.Fatalf("graph days=-5 must behave as all-time: %d %s", code, body)
+	}
+	// Regression pins (spec §3.2, pass already): explicit 0 and non-integer.
+	code, body = httpBody(t, ts.URL+"/api/v1/review?days=0")
+	if code != 200 || !strings.Contains(body, `"window_days": 0`) {
+		t.Fatalf("review days=0: %d %s", code, body)
+	}
+	code, body = httpBody(t, ts.URL+"/api/v1/review?days=abc")
+	if code != 200 || !strings.Contains(body, `"window_days": 0`) {
+		t.Fatalf("review days=abc: %d %s", code, body)
+	}
+}
+
+// TestServeBearerPositivePath pins the accepted-token path of the bearer
+// gate (only the 401 negative existed) — and, via the wrong/missing probes,
+// the constant-time token comparison.
+func TestServeBearerPositivePath(t *testing.T) {
+	setupCmdDB(t)
+	ts := httptest.NewServer(BuildMux(NewClient(LoadConfig()), "sekrit"))
+	t.Cleanup(ts.Close)
+	get := func(auth string) (int, string) {
+		req, err := http.NewRequest("GET", ts.URL+"/api/v1/meta", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	// correct token → 200 with the real meta payload
+	code, body := get("Bearer sekrit")
+	if code != 200 || !strings.Contains(body, `"product": "aglog"`) {
+		t.Fatalf("correct bearer token must pass: %d %s", code, body)
+	}
+	if c, _ := get("Bearer wrong"); c != 401 {
+		t.Fatalf("wrong token must 401: %d", c)
+	}
+	if c, _ := get("sekrit"); c != 401 {
+		t.Fatalf("token without Bearer prefix must 401: %d", c)
+	}
+	if c, _ := get(""); c != 401 {
+		t.Fatalf("missing token must 401: %d", c)
+	}
+}
+
+// TestServeBadRequestPaths pins the §3.2 required-parameter 400s and the
+// /link JSON-body 400 — each → 400 + bad_request.
+func TestServeBadRequestPaths(t *testing.T) {
+	ts := serveSetup(t)
+	code, body := httpBody(t, ts.URL+"/api/v1/doc")
+	if code != 400 || !strings.Contains(body, `"code": "bad_request"`) || !strings.Contains(body, "id parameter required") {
+		t.Fatalf("doc without id: %d %s", code, body)
+	}
+	code, body = httpBody(t, ts.URL+"/api/v1/timeline")
+	if code != 400 || !strings.Contains(body, `"code": "bad_request"`) || !strings.Contains(body, "project parameter required") {
+		t.Fatalf("timeline without project: %d %s", code, body)
+	}
+	code, body = httpBody(t, ts.URL+"/api/v1/workstream")
+	if code != 400 || !strings.Contains(body, `"code": "bad_request"`) || !strings.Contains(body, "project parameter required") {
+		t.Fatalf("workstream without project: %d %s", code, body)
+	}
+	// /link with predicate+object but no subject → 400 before ApplyLink.
+	code, body = httpPostJSON(t, ts.URL+"/api/v1/link", map[string]string{"predicate": "mentions", "object": "Concept/x"})
+	if code != 400 || !strings.Contains(body, `"code": "bad_request"`) || !strings.Contains(body, "subject, predicate and object are required") {
+		t.Fatalf("link missing subject: %d %s", code, body)
+	}
+	// /link with a malformed JSON body → 400 invalid JSON.
+	resp, err := http.Post(ts.URL+"/api/v1/link", "application/json", strings.NewReader("{not json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 400 || !strings.Contains(string(b), `"code": "bad_request"`) || !strings.Contains(string(b), "invalid JSON") {
+		t.Fatalf("link invalid JSON: %d %s", resp.StatusCode, b)
+	}
+}
+
+// TestServeTimelineNotFound pins the /timeline 404 envelope (spec §3.1),
+// including the exact message text the sentinel wrapping must preserve.
+func TestServeTimelineNotFound(t *testing.T) {
+	ts := serveSetup(t)
+	code, body := httpBody(t, ts.URL+"/api/v1/timeline?project=Project/missing")
+	if code != 404 || !strings.Contains(body, `"code": "not_found"`) {
+		t.Fatalf("timeline 404: %d %s", code, body)
+	}
+	if !strings.Contains(body, "project Project/missing not found") {
+		t.Fatalf("timeline 404 message text must stay stable: %s", body)
+	}
+}
+
+// TestServeServerErrorPath pins the 500 server_error envelope when the
+// database is unreachable (spec §3.1). A just-closed local port stands in
+// for "TerminusDB down"; t.Setenv auto-restores AGLOG_URL.
+func TestServeServerErrorPath(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadURL := "http://" + l.Addr().String()
+	l.Close() // release the port — nothing listens there anymore
+	t.Setenv("AGLOG_URL", deadURL)
+	ts := httptest.NewServer(BuildMux(NewClient(LoadConfig()), ""))
+	t.Cleanup(ts.Close)
+	code, body := httpBody(t, ts.URL+"/api/v1/graph")
+	if code != 500 || !strings.Contains(body, `"code": "server_error"`) {
+		t.Fatalf("server_error envelope: %d %s", code, body)
+	}
+}
+
+// TestServeLinkBodyLimit pins the 1 MiB request-body cap on POST /link
+// (http.MaxBytesReader): a >1 MiB valid JSON body must yield 400
+// bad_request, never reach ApplyLink. Uses a recorder instead of a real
+// connection so the oversized upload cannot race the connection close.
+func TestServeLinkBodyLimit(t *testing.T) {
+	setupCmdDB(t)
+	mux := BuildMux(NewClient(LoadConfig()), "")
+	big := `{"subject":"Activity/x","predicate":"mentions","object":"Concept/y","pad":"` +
+		strings.Repeat("x", 1<<20+4096) + `"}`
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/link", strings.NewReader(big)))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code": "bad_request"`) {
+		t.Fatalf("oversized /link body: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// fixtureFiles is the §3.3 fixture inventory, in inventory-table order.
+var fixtureFiles = []string{
+	"meta.json", "graph.json", "graph-empty.json", "doc.json", "projects.json",
+	"timeline.json", "workstream.md", "review.json", "link.json",
+	"error-not-found.json", "error-bad-request.json", "error-unauthorized.json",
+	"error-predicate-not-allowed.json",
+}
+
+// writeFixturesTo renders the full §3.3 conformance fixture set into dir.
+// Deterministic: in-memory documents, fixed clock, no live server, no
+// network. Shared by the env-gated writer (TestWriteFixtures) and the
+// always-on drift guard (TestFixtureDriftGuard).
+func writeFixturesTo(t *testing.T, dir string) {
+	t.Helper()
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	projects := []Project{parseProject(map[string]any{"@id": "Project/xdmod", "name": "xdmod", "description": "portal"})}
 	sessions := []Session{parseSession(map[string]any{"@id": "Session/s1", "agent": "Agent/hermes",
 		"project": "Project/xdmod", "started_at": "2026-11-29T09:00:00Z", "summary": "debugging"})}
-	activities := []Activity{parseActivity(map[string]any{"@id": "Activity/a1", "kind": "fix",
-		"summary": "fixed parser regex", "at": "2026-11-29T10:00:00Z", "session": "Session/s1",
-		"mentions": []any{"Concept/sacct"}, "produced": []any{}})}
-	knowledge := []Knowledge{parseKnowledge(map[string]any{"@id": "Knowledge/k1",
-		"statement": "ElapsedRaw is seconds", "at": "2026-11-29T10:05:00Z",
-		"discovered_in": "Activity/a1", "about": []any{}})}
+	activities := []Activity{
+		parseActivity(map[string]any{"@id": "Activity/a1", "kind": "fix",
+			"summary": "fixed parser regex", "at": "2026-11-29T10:00:00Z", "session": "Session/s1",
+			"mentions": []any{"Concept/sacct"}, "produced": []any{}}),
+		// a2 exercises the produced/part_of/related_to edge family.
+		parseActivity(map[string]any{"@id": "Activity/a2", "kind": "implement",
+			"summary": "built csv export of usage", "at": "2026-11-29T11:00:00Z", "session": "Session/s1",
+			"part_of": "Activity/a1", "mentions": []any{},
+			"produced": []any{"Artifact/report-csv"}, "related_to": []any{"Activity/a1"}}),
+	}
+	knowledge := []Knowledge{
+		parseKnowledge(map[string]any{"@id": "Knowledge/k1",
+			"statement": "ElapsedRaw is seconds", "at": "2026-11-29T10:05:00Z",
+			"discovered_in": "Activity/a1", "about": []any{}}),
+		// k2 exercises the about/supersedes edge family.
+		parseKnowledge(map[string]any{"@id": "Knowledge/k2",
+			"statement": "sacct Elapsed counts wall-clock seconds", "at": "2026-11-29T11:30:00Z",
+			"discovered_in": "Activity/a2", "about": []any{"Concept/sacct"},
+			"supersedes": "Knowledge/k1"}),
+	}
 	concepts := []Concept{parseConcept(map[string]any{"@id": "Concept/sacct", "label": "sacct"})}
 	agents := []Agent{parseAgent(map[string]any{"@id": "Agent/hermes", "name": "hermes"})}
+	// The Artifact completes the §3.2 node-type set (all 7).
+	artifacts := []Artifact{parseArtifact(map[string]any{"@id": "Artifact/report-csv",
+		"path": "report.csv", "kind": "report", "at": "2026-11-29T11:15:00Z"})}
 
-	dir := filepath.Join("..", "spec", "fixtures", "v1")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +455,7 @@ func TestWriteFixtures(t *testing.T) {
 
 	// Full §3.3 inventory.
 	write("meta.json", map[string]any{"product": "aglog", "version": aglogVersion, "api": 1, "database": "admin/agentlog", "up": true})
-	write("graph.json", BuildGraph(agents, projects, sessions, activities, knowledge, concepts, nil))
+	write("graph.json", BuildGraph(agents, projects, sessions, activities, knowledge, concepts, artifacts))
 	write("graph-empty.json", BuildGraph(nil, nil, nil, nil, nil, nil, nil))
 	write("doc.json", map[string]any{"@type": "Concept", "@id": "Concept/sacct", "label": "sacct"})
 	write("projects.json", buildProjectsList(projects))
@@ -227,5 +473,88 @@ func TestWriteFixtures(t *testing.T) {
 	write("error-bad-request.json", errorEnvelope("bad_request", "id parameter required"))
 	write("error-unauthorized.json", errorEnvelope("unauthorized", "missing or invalid bearer token"))
 	write("error-predicate-not-allowed.json", errorEnvelope("predicate_not_allowed", predErr.Error()))
+}
+
+// TestWriteFixtures regenerates the Desktop API conformance fixtures
+// (spec §3.3). Run: AGLOG_WRITE_FIXTURES=1 go test ./internal/ -run TestWriteFixtures
+func TestWriteFixtures(t *testing.T) {
+	if os.Getenv("AGLOG_WRITE_FIXTURES") == "" {
+		t.Skip("set AGLOG_WRITE_FIXTURES=1 to regenerate Desktop API fixtures")
+	}
+	dir := filepath.Join("..", "spec", "fixtures", "v1")
+	writeFixturesTo(t, dir)
 	t.Logf("fixtures written to %s", dir)
+}
+
+// TestFixtureDriftGuard enforces §8's same-commit fixture rule on every
+// normal test run: render the fixture set into a temp dir and byte-compare
+// each file against the committed spec/fixtures/v1. Never mutates the tree.
+func TestFixtureDriftGuard(t *testing.T) {
+	got := t.TempDir()
+	writeFixturesTo(t, got)
+	committed := filepath.Join("..", "spec", "fixtures", "v1")
+	for _, name := range fixtureFiles {
+		gotB, err := os.ReadFile(filepath.Join(got, name))
+		if err != nil {
+			t.Fatalf("render %s: %v", name, err)
+		}
+		wantB, err := os.ReadFile(filepath.Join(committed, name))
+		if err != nil {
+			t.Fatalf("read committed %s: %v (regenerate: AGLOG_WRITE_FIXTURES=1 go test ./internal/ -run TestWriteFixtures)", name, err)
+		}
+		if !bytes.Equal(gotB, wantB) {
+			t.Errorf("%s drifted from the committed fixture (regenerate: AGLOG_WRITE_FIXTURES=1 go test ./internal/ -run TestWriteFixtures); first difference %s",
+				name, firstDiff(gotB, wantB))
+		}
+	}
+	// The committed directory must contain exactly the inventory — no stray
+	// files, nothing missing.
+	entries, err := os.ReadDir(committed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, e := range entries {
+		if !e.IsDir() {
+			seen[e.Name()] = true
+		}
+	}
+	for _, name := range fixtureFiles {
+		if !seen[name] {
+			t.Errorf("committed fixture %s missing from spec/fixtures/v1", name)
+		}
+		delete(seen, name)
+	}
+	for name := range seen {
+		t.Errorf("stray file in spec/fixtures/v1: %s (not in the §3.3 inventory)", name)
+	}
+}
+
+// firstDiff locates the first difference between two fixture files for the
+// drift-guard failure hint.
+func firstDiff(a, b []byte) string {
+	n := min(len(a), len(b))
+	i := 0
+	for i < n && a[i] == b[i] {
+		i++
+	}
+	line := 1 + bytes.Count(a[:min(i, len(a))], []byte{'\n'})
+	switch {
+	case i >= len(a) && i >= len(b):
+		return fmt.Sprintf("at byte %d: files differ only in trailing bytes", i)
+	case i >= len(a):
+		return fmt.Sprintf("at byte %d (end of generated output); committed line %d continues: %q", i, line, lineAt(b, line))
+	case i >= len(b):
+		return fmt.Sprintf("at byte %d (end of committed fixture); generated line %d: %q", i, line, lineAt(a, line))
+	default:
+		return fmt.Sprintf("at byte %d; generated line %d: %q, committed: %q", i, line, lineAt(a, line), lineAt(b, line))
+	}
+}
+
+func lineAt(b []byte, n int) string {
+	lines := strings.Split(string(b), "\n")
+	if n-1 < len(lines) {
+		return lines[n-1]
+	}
+	return ""
 }

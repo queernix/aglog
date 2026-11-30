@@ -2,14 +2,14 @@
   "generated_at": "2026-11-30T12:00:00Z",
   "window_days": 7,
   "counts": {
-    "activities": 1,
+    "activities": 2,
     "concepts": 1,
-    "knowledge": 1,
+    "knowledge": 2,
     "projects": 1,
     "sessions": 1
   },
   "concept_usage": {
-    "Concept/sacct": 1
+    "Concept/sacct": 2
   },
   "findings": [
     {
@@ -18,6 +18,15 @@
       "label": "ElapsedRaw is seconds",
       "hint": "Link to one or more concepts",
       "suggested_predicate": "about",
+      "suggested_object": null,
+      "severity": "info"
+    },
+    {
+      "kind": "activity_without_mentions",
+      "subject": "Activity/a2",
+      "label": "built csv export of usage",
+      "hint": "Backfill mentions",
+      "suggested_predicate": "mentions",
       "suggested_object": null,
       "severity": "info"
     }

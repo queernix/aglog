@@ -27,6 +27,22 @@
       "produced": [],
       "session": "Session/s1",
       "summary": "fixed parser regex"
+    },
+    {
+      "@id": "Activity/a2",
+      "@type": "Activity",
+      "at": "2026-11-29T11:00:00Z",
+      "kind": "implement",
+      "mentions": [],
+      "part_of": "Activity/a1",
+      "produced": [
+        "Artifact/report-csv"
+      ],
+      "related_to": [
+        "Activity/a1"
+      ],
+      "session": "Session/s1",
+      "summary": "built csv export of usage"
     }
   ],
   "knowledge": [
@@ -37,6 +53,17 @@
       "at": "2026-11-29T10:05:00Z",
       "discovered_in": "Activity/a1",
       "statement": "ElapsedRaw is seconds"
+    },
+    {
+      "@id": "Knowledge/k2",
+      "@type": "Knowledge",
+      "about": [
+        "Concept/sacct"
+      ],
+      "at": "2026-11-29T11:30:00Z",
+      "discovered_in": "Activity/a2",
+      "statement": "sacct Elapsed counts wall-clock seconds",
+      "supersedes": "Knowledge/k1"
     }
   ]
 }
