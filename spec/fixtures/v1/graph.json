@@ -1,0 +1,61 @@
+{
+  "nodes": [
+    {
+      "id": "Agent/hermes",
+      "type": "Agent",
+      "label": "hermes"
+    },
+    {
+      "id": "Project/xdmod",
+      "type": "Project",
+      "label": "xdmod"
+    },
+    {
+      "id": "Session/s1",
+      "type": "Session",
+      "label": "session 2026-11-29"
+    },
+    {
+      "id": "Activity/a1",
+      "type": "Activity",
+      "label": "fix: fixed parser regex"
+    },
+    {
+      "id": "Knowledge/k1",
+      "type": "Knowledge",
+      "label": "ElapsedRaw is seconds"
+    },
+    {
+      "id": "Concept/sacct",
+      "type": "Concept",
+      "label": "sacct"
+    }
+  ],
+  "links": [
+    {
+      "source": "Session/s1",
+      "target": "Agent/hermes",
+      "rel": "agent"
+    },
+    {
+      "source": "Session/s1",
+      "target": "Project/xdmod",
+      "rel": "project"
+    },
+    {
+      "source": "Activity/a1",
+      "target": "Session/s1",
+      "rel": "session"
+    },
+    {
+      "source": "Activity/a1",
+      "target": "Concept/sacct",
+      "rel": "mentions"
+    },
+    {
+      "source": "Knowledge/k1",
+      "target": "Activity/a1",
+      "rel": "discovered_in"
+    }
+  ]
+}
