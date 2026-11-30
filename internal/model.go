@@ -21,7 +21,7 @@ type Agent struct {
 
 func (d Agent) ID() string          { return d.id }
 func (d Agent) Type() string        { return "Agent" }
-func (d Agent) Name() string       { return d.name }
+func (d Agent) Name() string        { return d.name }
 func (d Agent) Description() string { return d.description }
 
 func parseAgent(raw map[string]any) Agent {
@@ -44,12 +44,12 @@ type Project struct {
 	id, name, description, status, startedAt string
 }
 
-func (d Project) ID() string           { return d.id }
-func (d Project) Type() string         { return "Project" }
-func (d Project) Name() string         { return d.name }
-func (d Project) Description() string  { return d.description }
-func (d Project) Status() string       { return d.status }
-func (d Project) StartedAt() string    { return d.startedAt }
+func (d Project) ID() string          { return d.id }
+func (d Project) Type() string        { return "Project" }
+func (d Project) Name() string        { return d.name }
+func (d Project) Description() string { return d.description }
+func (d Project) Status() string      { return d.status }
+func (d Project) StartedAt() string   { return d.startedAt }
 
 func parseProject(raw map[string]any) Project {
 	return Project{id: str(raw, "@id"), name: str(raw, "name"), description: str(raw, "description"),
@@ -82,7 +82,7 @@ func (d Session) ID() string        { return d.id }
 func (d Session) Type() string      { return "Session" }
 func (d Session) AgentID() string   { return d.agentID }
 func (d Session) ProjectID() string { return d.projectID }
-func (d Session) StartedAt() string  { return d.startedAt }
+func (d Session) StartedAt() string { return d.startedAt }
 func (d Session) EndedAt() string   { return d.endedAt }
 func (d Session) Summary() string   { return d.summary }
 func (d Session) CWD() string       { return d.cwd }
@@ -122,16 +122,16 @@ type Activity struct {
 	mentions, produced, relatedTo                    []string
 }
 
-func (d Activity) ID() string         { return d.id }
-func (d Activity) Type() string       { return "Activity" }
-func (d Activity) Kind() string       { return d.kind }
-func (d Activity) Summary() string    { return d.summary }
-func (d Activity) Detail() string     { return d.detail }
-func (d Activity) At() string         { return d.at }
-func (d Activity) SessionID() string  { return d.sessionID }
-func (d Activity) PartOf() string     { return d.partOf }
-func (d Activity) Mentions() []string { return d.mentions }
-func (d Activity) Produced() []string { return d.produced }
+func (d Activity) ID() string          { return d.id }
+func (d Activity) Type() string        { return "Activity" }
+func (d Activity) Kind() string        { return d.kind }
+func (d Activity) Summary() string     { return d.summary }
+func (d Activity) Detail() string      { return d.detail }
+func (d Activity) At() string          { return d.at }
+func (d Activity) SessionID() string   { return d.sessionID }
+func (d Activity) PartOf() string      { return d.partOf }
+func (d Activity) Mentions() []string  { return d.mentions }
+func (d Activity) Produced() []string  { return d.produced }
 func (d Activity) RelatedTo() []string { return d.relatedTo }
 
 func parseActivity(raw map[string]any) Activity {
@@ -193,7 +193,7 @@ type Knowledge struct {
 func (d Knowledge) ID() string           { return d.id }
 func (d Knowledge) Type() string         { return "Knowledge" }
 func (d Knowledge) Statement() string    { return d.statement }
-func (d Knowledge) Detail() string      { return d.detail }
+func (d Knowledge) Detail() string       { return d.detail }
 func (d Knowledge) At() string           { return d.at }
 func (d Knowledge) DiscoveredIn() string { return d.discoveredIn }
 func (d Knowledge) About() []string      { return d.about }
