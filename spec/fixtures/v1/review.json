@@ -1,0 +1,25 @@
+{
+  "generated_at": "2026-11-30T12:00:00Z",
+  "window_days": 7,
+  "counts": {
+    "activities": 1,
+    "concepts": 1,
+    "knowledge": 1,
+    "projects": 1,
+    "sessions": 1
+  },
+  "concept_usage": {
+    "Concept/sacct": 1
+  },
+  "findings": [
+    {
+      "kind": "knowledge_without_concepts",
+      "subject": "Knowledge/k1",
+      "label": "ElapsedRaw is seconds",
+      "hint": "Link to one or more concepts",
+      "suggested_predicate": "about",
+      "suggested_object": null,
+      "severity": "info"
+    }
+  ]
+}

@@ -1,0 +1,226 @@
+package internal
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const aglogVersion = "0.1.0"
+
+// Desktop API v1 — the contract is spec/desktop-app.md §3 (normative).
+
+// errorEnvelope builds the spec §3.1 error object; writeErr and the
+// conformance fixtures (spec §3.3) share this one construction.
+func errorEnvelope(code, msg string) map[string]any {
+	return map[string]any{"error": map[string]string{"code": code, "message": msg}}
+}
+
+// proj is the /projects wire DTO (spec §3.2); the handler and the
+// conformance fixtures (spec §3.3) share this one construction.
+type proj struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// buildProjectsList maps every project to the wire DTO, sorted by name
+// ascending (the API's only ordering guarantee).
+func buildProjectsList(projects []Project) []proj {
+	out := []proj{}
+	for _, p := range projects {
+		out = append(out, proj{ID: p.ID(), Name: p.Name()})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// BuildMux wires all /api/v1 endpoints; used by CmdServe and the tests.
+func BuildMux(c *Client, token string) *http.ServeMux {
+	mux := http.NewServeMux()
+
+	writeJSON := func(w http.ResponseWriter, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(v)
+	}
+	writeErr := func(w http.ResponseWriter, status int, code, msg string) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(errorEnvelope(code, msg))
+	}
+	auth := func(next http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if token != "" && r.Header.Get("Authorization") != "Bearer "+token {
+				writeErr(w, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token")
+				return
+			}
+			next(w, r)
+		}
+	}
+	get := func(r *http.Request, k string) string { return r.URL.Query().Get(k) }
+	// days parses the days query parameter strictly (spec §3.2: non-integer
+	// values are treated as 0). strconv.Atoi, not fmt.Sscanf — Sscanf
+	// silently partial-parses "7abc" to 7; Atoi rejects it.
+	days := func(r *http.Request) int {
+		n, err := strconv.Atoi(get(r, "days"))
+		if err != nil {
+			return 0
+		}
+		return n
+	}
+	// daysOrDefault honors an explicit days value (including 0) and falls
+	// back to def when the parameter is omitted — /review's spec §3.2
+	// default of 7.
+	daysOrDefault := func(r *http.Request, def int) int {
+		if get(r, "days") == "" {
+			return def
+		}
+		return days(r)
+	}
+
+	mux.HandleFunc("GET /api/v1/meta", auth(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{
+			"product":  "aglog",
+			"version":  aglogVersion,
+			"api":      1,
+			"database": c.cfg.Account + "/" + c.cfg.DB,
+			"up":       c.Ping(),
+		})
+	}))
+
+	mux.HandleFunc("GET /api/v1/graph", auth(func(w http.ResponseWriter, r *http.Request) {
+		g, err := FetchGraph(c, GraphOptions{Days: days(r), ProjectID: get(r, "project")})
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
+			return
+		}
+		writeJSON(w, g)
+	}))
+
+	mux.HandleFunc("GET /api/v1/doc", auth(func(w http.ResponseWriter, r *http.Request) {
+		id := get(r, "id")
+		if id == "" {
+			writeErr(w, http.StatusBadRequest, "bad_request", "id parameter required")
+			return
+		}
+		doc, found, err := c.GetOne(id)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
+			return
+		}
+		if !found {
+			writeErr(w, http.StatusNotFound, "not_found", id+" not found")
+			return
+		}
+		writeJSON(w, doc)
+	}))
+
+	mux.HandleFunc("GET /api/v1/projects", auth(func(w http.ResponseWriter, r *http.Request) {
+		projects, err := c.Projects()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
+			return
+		}
+		writeJSON(w, buildProjectsList(projects))
+	}))
+
+	mux.HandleFunc("GET /api/v1/timeline", auth(func(w http.ResponseWriter, r *http.Request) {
+		projectID := get(r, "project")
+		if projectID == "" {
+			writeErr(w, http.StatusBadRequest, "bad_request", "project parameter required")
+			return
+		}
+		d, err := CollectWorkstream(c, projectID, days(r))
+		if err != nil {
+			if strings.Contains(err.Error(), "not found") {
+				writeErr(w, http.StatusNotFound, "not_found", err.Error())
+			} else {
+				writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
+			}
+			return
+		}
+		writeJSON(w, d)
+	}))
+
+	mux.HandleFunc("GET /api/v1/workstream", auth(func(w http.ResponseWriter, r *http.Request) {
+		projectID := get(r, "project")
+		if projectID == "" {
+			writeErr(w, http.StatusBadRequest, "bad_request", "project parameter required")
+			return
+		}
+		d, err := CollectWorkstream(c, projectID, days(r))
+		if err != nil {
+			if strings.Contains(err.Error(), "not found") {
+				writeErr(w, http.StatusNotFound, "not_found", err.Error())
+			} else {
+				writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		_, _ = w.Write([]byte(RenderWorkstream(d.Project, d.Sessions, d.Activities, d.Knowledge)))
+	}))
+
+	mux.HandleFunc("GET /api/v1/review", auth(func(w http.ResponseWriter, r *http.Request) {
+		projects, sessions, activities, knowledge, concepts, err := FetchReviewDocs(c)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
+			return
+		}
+		writeJSON(w, BuildReviewFindings(projects, sessions, activities, knowledge, concepts, time.Now().UTC(), daysOrDefault(r, 7)))
+	}))
+
+	mux.HandleFunc("POST /api/v1/link", auth(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Subject   string `json:"subject"`
+			Predicate string `json:"predicate"`
+			Object    string `json:"object"`
+			Author    string `json:"author"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, "bad_request", "invalid JSON: "+err.Error())
+			return
+		}
+		if req.Subject == "" || req.Predicate == "" || req.Object == "" {
+			writeErr(w, http.StatusBadRequest, "bad_request", "subject, predicate and object are required")
+			return
+		}
+		result, err := ApplyLink(c, req.Subject, req.Predicate, req.Object, req.Author)
+		if err != nil {
+			switch {
+			case strings.Contains(err.Error(), "unknown predicate"):
+				writeErr(w, http.StatusBadRequest, "predicate_not_allowed", err.Error())
+			case strings.Contains(err.Error(), "not found"):
+				writeErr(w, http.StatusNotFound, "not_found", err.Error())
+			default:
+				writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
+			}
+			return
+		}
+		writeJSON(w, map[string]string{"result": result})
+	}))
+
+	return mux
+}
+
+// CmdServe runs the Desktop API server on localhost.
+func CmdServe(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	port := fs.Int("port", 8787, "listen port")
+	token := fs.String("token", "", "require Authorization: Bearer TOKEN")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	c := NewClient(LoadConfig())
+	addr := fmt.Sprintf("127.0.0.1:%d", *port)
+	fmt.Printf("aglog serve: http://%s\n", addr)
+	return http.ListenAndServe(addr, BuildMux(c, *token))
+}

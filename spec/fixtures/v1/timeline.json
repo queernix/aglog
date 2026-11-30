@@ -1,0 +1,42 @@
+{
+  "project": {
+    "@id": "Project/xdmod",
+    "@type": "Project",
+    "description": "portal",
+    "name": "xdmod"
+  },
+  "sessions": [
+    {
+      "@id": "Session/s1",
+      "@type": "Session",
+      "agent": "Agent/hermes",
+      "project": "Project/xdmod",
+      "started_at": "2026-11-29T09:00:00Z",
+      "summary": "debugging"
+    }
+  ],
+  "activities": [
+    {
+      "@id": "Activity/a1",
+      "@type": "Activity",
+      "at": "2026-11-29T10:00:00Z",
+      "kind": "fix",
+      "mentions": [
+        "Concept/sacct"
+      ],
+      "produced": [],
+      "session": "Session/s1",
+      "summary": "fixed parser regex"
+    }
+  ],
+  "knowledge": [
+    {
+      "@id": "Knowledge/k1",
+      "@type": "Knowledge",
+      "about": [],
+      "at": "2026-11-29T10:05:00Z",
+      "discovered_in": "Activity/a1",
+      "statement": "ElapsedRaw is seconds"
+    }
+  ]
+}
