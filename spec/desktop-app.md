@@ -1,0 +1,306 @@
+# Aglog Desktop — Native Application Specification
+
+**Version:** 1.0 (draft)
+**Status:** Proposed — supersedes the embedded web inspector (`aglog ui`) from the aglog implementation plan
+**First target platform:** macOS 26 (SwiftUI, Liquid Glass, Apple HIG)
+**Purpose of this document:** a platform-neutral contract so that multiple native implementations (macOS now; Windows/Linux later) behave consistently. The **information architecture, the Desktop API, interaction set, and state behaviors are normative**; the visual language is platform-native and is **not** portable (Liquid Glass is Apple's design language — other platforms MUST use their own).
+
+Requirements use RFC 2119 keywords (MUST / SHOULD / MAY).
+
+---
+
+## 1. Scope & goals
+
+The Aglog desktop application is the human-facing inspector for the agent activity knowledge graph maintained by the `aglog` CLI in TerminusDB (see the aglog implementation plan). It replaces the previously planned embedded web inspector with a native app per platform.
+
+**It does:**
+- Browse the graph: nodes (Agent, Project, Session, Activity, Knowledge, Concept, Artifact), edges, and time windows.
+- Browse a project's timeline (sessions, chronological activities, knowledge) and export it as a workstream markdown document.
+- Surface the deterministic curation report (`aglog review`) as structured, actionable findings, and apply graph edges (link/unlink-level writes) with confirmation.
+- Search across activities and knowledge.
+- Report connection state and recover gracefully when the server is not running.
+
+**It does not (v1):**
+- Write activities/knowledge (that stays with agents via the CLI; the app is read-mostly curation),
+- Talk to TerminusDB directly,
+- Edit the schema,
+- Authenticate against remote servers beyond an optional bearer token,
+- Multiple simultaneous servers.
+
+## 2. System context
+
+```
+┌──────────────┐  REST   ┌────────────┐  REST   ┌───────────┐
+│ Native app   │ ───────▶│ aglog      │ ───────▶│ TerminusDB│
+│ (macOS first)│  /api/  │ serve      │  /api/  │  (Docker, │
+└──────────────┘   v1    │ (Go bin)   │ document│ localhost)│
+                          └────────────┘         └───────────┘
+```
+
+- `aglog serve` (renamed from the planned `aglog ui`; all HTML/web assets dropped) is the **single source of truth** for graph shaping, filtering, review analysis, and link semantics. Native clients MUST NOT re-implement graph logic; they consume the versioned JSON API defined here. This is what keeps multiple implementations consistent (DRY across platforms).
+- The app is a **client**: it discovers or is configured with the `aglog serve` base URL (default `http://127.0.0.1:8787`) and must function with only this spec and a running server.
+
+## 3. Desktop API v1 (normative)
+
+### 3.1 Conventions
+
+- Base URL: scheme+host+port of the server; all endpoints under `/api/v1/`.
+- Transport: HTTP/1.1 on `127.0.0.1` by default. JSON bodies, UTF-8, `Content-Type: application/json` for all endpoints except `/workstream` (`text/markdown; charset=utf-8`).
+- **Auth:** none by default. Server flag `--token <secret>` MAY require `Authorization: Bearer <secret>`; clients MUST send it when configured and MUST surface 401 as a configuration error.
+- **Versioning:** breaking changes bump the path to `/api/v2/`. `v1` responses are stable per this spec. Servers add fields only additively; clients MUST ignore unknown fields.
+- **Errors:** non-2xx responses carry a JSON body:
+
+```json
+{ "error": { "code": "not_found", "message": "Project/p1 not found" } }
+```
+
+  Codes: `bad_request`, `unauthorized`, `not_found`, `predicate_not_allowed`, `server_error`. Clients MUST render `message` verbatim in error states.
+
+- **No CORS:** native clients don't need it; the server MUST NOT add CORS headers (no web clients are supported anymore).
+
+### 3.2 Endpoints
+
+All timestamps are RFC 3339 UTC (`2026-11-30T14:22:33Z`). Document ids are aglog ids (`Concept/cert-manager`). Document field names are exactly the aglog schema property names (`kind`, `summary`, `at`, `session`, `mentions`, `produced`, `related_to`, `part_of`, `statement`, `detail`, `discovered_in`, `about`, `supersedes`, `label`, `path`, `name`, `description`, `status`, `started_at`, `ended_at`, `cwd`, `agent`, `project`). Required Set-valued fields always appear as arrays (possibly empty).
+
+#### `GET /api/v1/meta`
+Server status ping. Cheap; safe to poll (≥ 5 s intervals).
+```json
+{ "product": "aglog", "version": "0.1.0", "api": 1, "database": "admin/agentlog", "up": true }
+```
+
+#### `GET /api/v1/graph?days=N&project=<Project/...>`
+Node-link graph. `days=0` (default) = all time; `N>0` limits Activity/Knowledge nodes to items with `at` within N days. `project` restricts to that project's sessions and their activities/knowledge. Node order and link order are unspecified; clients must not depend on them.
+```json
+{
+  "nodes": [ { "id": "Activity/0198…", "type": "Activity", "label": "fix: patched parser" },
+             { "id": "Concept/sacct", "type": "Concept", "label": "sacct" } ],
+  "links": [ { "source": "Activity/0198…", "target": "Concept/sacct", "rel": "mentions" } ]
+}
+```
+- `node.type` ∈ {`Agent`, `Project`, `Session`, `Activity`, `Knowledge`, `Concept`, `Artifact`} (normative set).
+- `link.rel` ∈ {`agent`, `project`, `session`, `part_of`, `mentions`, `produced`, `related_to`, `discovered_in`, `about`, `supersedes`} (normative set).
+- Edge direction = triple direction: source is the subject, target the object.
+
+#### `GET /api/v1/doc?id=<id>`
+One raw document (any type) as a JSON object, or 404. Raw means aglog-schema field names, verbatim.
+
+#### `GET /api/v1/projects`
+```json
+[ { "id": "Project/xdmod", "name": "xdmod" } ]
+```
+Sorted by name; the only ordering guarantee in the API.
+
+#### `GET /api/v1/timeline?project=<Project/...>&days=N`
+Structured workstream data for the timeline view. Same collection semantics as `/workstream` below. `days=0` = all.
+```json
+{ "project":  { … raw Project doc … },
+  "sessions":  [ … raw Session docs, sorted by started_at asc … ],
+  "activities":[ … raw Activity docs, sorted by at asc … ],
+  "knowledge": [ … raw Knowledge docs whose discovered_in is in the activity set, sorted by at asc … ] }
+```
+
+#### `GET /api/v1/workstream?project=<Project/...>&days=N`
+The same data rendered as the canonical **markdown workstream export** (`text/markdown`). This exact rendering is produced server-side so every client's export is byte-identical; clients save it to file, they do not generate their own markdown.
+
+#### `GET /api/v1/review?days=N`
+The deterministic curation report as structured findings (same computation as the CLI's `aglog review` markdown).
+```json
+{
+  "generated_at": "2026-11-30T15:00:00Z",
+  "window_days": 7,
+  "counts": { "projects": 3, "sessions": 12, "activities": 87, "knowledge": 21, "concepts": 34 },
+  "findings": [
+    { "kind": "orphan_concept", "subject": "Concept/ocp-ingress", "label": "ocp-ingress",
+      "hint": "Never mentioned by any activity or knowledge", "suggested_predicate": "mentions",
+      "suggested_object": "Concept/ocp-ingress", "severity": "info" },
+    { "kind": "knowledge_without_concepts", "subject": "Knowledge/0198…", "label": "groups claim is a string",
+      "hint": "Link to one or more concepts", "suggested_predicate": "about",
+      "suggested_object": null, "severity": "info" },
+    { "kind": "activity_without_mentions", "subject": "Activity/0197…", "label": "verify: ran tests",
+      "hint": "Backfill mentions", "suggested_predicate": "mentions",
+      "suggested_object": null, "severity": "info" },
+    { "kind": "stale_project", "subject": "Project/rev-cfg", "label": "rev-cfg",
+      "hint": "No session in window", "suggested_predicate": null,
+      "suggested_object": null, "severity": "info" }
+  ]
+}
+```
+`kind` ∈ {`orphan_concept`, `knowledge_without_concepts`, `activity_without_mentions`, `stale_project`} (normative). `suggested_predicate`/`suggested_object` are pre-fill values for the apply dialog; `null` when the server cannot pre-fill. `severity` is currently always `info`; reserved for future triage.
+
+#### `POST /api/v1/link`
+Apply one edge. This is the **only write endpoint**.
+Request:
+```json
+{ "subject": "Activity/0197…", "predicate": "mentions", "object": "Concept/ocp-ingress", "author": "desktop" }
+```
+Response (200):
+```json
+{ "result": "linked" }
+```
+`result` ∈ {`linked`, `already_linked`} (Set predicates dedupe and return `already_linked`). Validation errors use 400 + `predicate_not_allowed` for predicates outside the whitelist, 404 + `not_found` when subject/object do not exist. Predicate whitelist and Set-vs-single semantics are identical to the CLI (`mentions`, `produced`, `related_to`, `about` are Sets; `part_of`, `supersedes`, `discovered_in`, `project`, `session`, `agent` are single-valued) — one implementation in Go, used by both.
+
+### 3.3 Conformance fixtures
+
+The server's test suite MUST emit golden JSON responses for each endpoint (empty graph, populated graph, error cases) into `spec/fixtures/v1/*.json`. Every native implementation MUST decode these fixtures in its own client tests. This is the mechanical consistency check across platforms.
+
+---
+
+## 4. Functional requirements (platform-neutral)
+
+Each FR is an acceptance-testable behavior. "Selection" below means the primary object the user has chosen (node, activity, project, finding).
+
+### Navigation & layout
+- **FR-1 Sidebar navigation.** The window provides a sidebar with, in order: **Projects** (dynamic list from `/projects`), **Library** (Graph, Timeline, Knowledge), **Curation** (Review). Selecting a destination switches the content area; selection persists across relaunches.
+- **FR-2 Inspector pane.** Selecting a node/activity/knowledge item shows its full document (per `/doc`) in a trailing inspector pane with clickable references: clicking a referenced id selects that node and updates the inspector (drill-down is unbounded).
+- **FR-3 Multiple windows.** MAY open additional windows (platform convention). v1 may ship single-window.
+
+### Graph view
+- **FR-4 Layout & rendering.** Nodes render as labeled circles/points colored by `node.type` (one color per type, consistent app-wide and across views). Edges render as lines; edge color MAY vary by `rel`. Layout: force-directed, stabilizing to a readable static arrangement, computed client-side (server sends no coordinates).
+- **FR-5 Interactions.** Pan, zoom (centered on pointer), node drag (repositioning persists only for the session), hover highlight (node + incident edges), click to select (drives FR-2).
+- **FR-6 Filters.** A time-window control (All / 7 / 30 / 90 days — matching API `days`) and per-type toggles (show/hide each of the 7 node types). Filters re-query the API.
+- **FR-7 Graph search.** Search matches node label/id (case-insensitive substring); matches stay highlighted, non-matches dim. Search scope is the current filtered graph; it does not re-query.
+
+### Timeline view
+- **FR-8 Project timeline.** Given a selected project: sessions, then activities in chronological order (kind + summary + time + agent), with the activity's mentions/produced as chips; knowledge callouts inline where `discovered_in` matches an activity.
+- **FR-9 Activity cadence chart.** A histogram of activity counts per day over the selected window (client-rendered from `/timeline` data).
+- **FR-10 Workstream export.** A command exports the project workstream to a `.md` file via a platform save dialog, using the server's `/workstream` bytes verbatim (filename suggestion: `workstream-<project-slug>.md`).
+
+### Knowledge view
+- **FR-11 Knowledge list.** All Knowledge documents, newest first, with `about` concept chips and `supersedes` indicator; selecting opens the inspector.
+- **FR-12 Full-text search.** Search across Knowledge (statement/detail/about-labels) and Activity (summary/detail) — client-side scoring per the CLI's term-containment model, results grouped by type.
+
+### Curation view
+- **FR-13 Findings list.** The Review destination renders `/review` findings grouped by `kind`, each row showing label, hint, and an **Apply** affordance when `suggested_predicate` is non-null.
+- **FR-14 Apply a finding.** Apply opens a pre-filled link dialog (subject = finding subject or user-chosen, predicate, object = `suggested_object` or user-chosen via a picker of valid ids). Confirm issues `POST /link`. The result (linked/already_linked) is surfaced; the findings list refreshes.
+- **FR-15 Manual link.** From any inspector reference, the user can initiate the link dialog with the current node pre-filled as subject or object.
+- **FR-16 No other writes.** v1 has no other mutation affordances. Destructive actions (unwritten: delete, merge, rename) are out of scope.
+
+### Connection & lifecycle
+- **FR-17 Connection status.** A status indicator (connected / disconnected) driven by `/meta` polling on reconnect-with-backoff (5 s min interval). All views show a non-blocking banner on disconnect with a **Reconnect** action; the app MUST NOT crash or lose view state.
+- **FR-18 Server launch affordance.** When disconnected, offer **Start server**, which launches the `aglog serve` binary (path configurable; default `aglog` on PATH) as a child process and reconnects. MAY be omitted on platforms where process spawning is not idiomatic.
+- **FR-19 Settings.** Base URL, optional bearer token, server binary path, and default time window persist in platform-native settings storage.
+- **FR-20 Empty states.** Every view has a designed empty state (first-run: "No data yet — agents log with `aglog session start`…" with a copyable example; per-project: "No activity in this window").
+
+### Non-functional
+- **NFR-1 Performance.** With ≤ 2,000 visible nodes: pan/zoom/selection at ≥ 60 fps on 2020-era hardware; initial layout stabilization ≤ 3 s. Larger graphs must remain usable (progressive rendering allowed; block-level labels).
+- **NFR-2 Memory.** ≤ 500 MB at 10k-node graph.
+- **NFR-3 Privacy.** All traffic stays on localhost by default; the app stores no graph data outside the OS-provided cache/settings.
+- **NFR-4 Accessibility.** (a) The graph is not the only path to information: Timeline/Knowledge lists are the accessible equivalents of every graph fact. (b) Graph nodes are exposed to the platform accessibility API with role "button", label = node label + type. (c) Keyboard: full list navigation; graph reachable via arrow keys or list toggle. (d) All interactive elements have accessible labels; contrast ≥ WCAG AA on all text.
+- **NFR-5 Localization.** en-US baseline; all user-facing strings externalized (String Catalog / platform equivalent). ISO dates plus platform locale formats where the platform dictates.
+
+---
+
+## 5. UI semantics (normative across implementations)
+
+To stay consistent while looking native per platform:
+
+| Aspect | Normative across platforms | Free per platform |
+|---|---|---|
+| Information architecture | Sidebar sections & destinations (FR-1), inspector drill-down (FR-2), view set {Graph, Timeline, Knowledge, Review} | Visual style, icons (platform symbol set), sidebar collapse behavior |
+| Views & behaviors | FR-4…FR-20 exactly | Animations, transitions, layout metrics |
+| Data & ordering | API §3.2 ordering guarantees only | Typography, density |
+| Color | Node type colors are app-semantic: 7 distinguishable hues, consistent across views & windows; light/dark variants | Exact hues may follow platform palette conventions |
+| Motion | Non-blocking, interruptible; respects platform reduce-motion settings | Easing, duration |
+| The Liquid Glass layer | §6 policy (Apple platforms) | Other platforms use their design system's material — never imitate Liquid Glass |
+
+**State matrix (every view MUST implement):** loading (skeleton), empty (FR-20), error (banner + retry), populated. Findings/graph/timeline all reuse this.
+
+---
+
+## 6. macOS conformance (first target)
+
+**Stack:** Swift 6, SwiftUI-only (AppKit only via SwiftUI interop where unavoidable), Xcode 26, **macOS 26.0+** deployment target (Liquid Glass requires it). App name **Aglog**; bundle id `edu.upenn.parcc.aglog` (placeholder — decide at implementation).
+
+### 6.1 Liquid Glass policy (from Apple HIG — Materials, and "Adopting Liquid Glass")
+
+Facts this policy is built on (verified against Apple's published guidance):
+- Liquid Glass is the dynamic material forming a **distinct functional layer for controls and navigation elements** that floats above the content layer; it adapts to content, settings, and interaction.
+- **Two variants:** `.regular` blurs and adjusts luminosity for legibility (used by most system components; for sidebars, alerts, popovers, text-heavy components); `.clear` is highly translucent, for components floating over visually rich backgrounds like photos and video.
+- **Don't use Liquid Glass in the content layer**; use sparingly for custom controls; standard system components adopt it automatically; remove custom backgrounds from split views, tab bars, toolbars; the appearance responds to Reduce Transparency, Increase Contrast, and the user's preferred Liquid Glass look.
+
+Therefore the app:
+1. **MUST rely on standard components** for the functional layer: `NavigationSplitView` (sidebar), system toolbar, `.searchable`, buttons/menus/popovers — these pick up Liquid Glass and the scroll-edge effect automatically on macOS 26. **MUST NOT** draw custom backgrounds behind the sidebar, toolbar, or inspector; **MUST NOT** override window/toolbar materials.
+2. **MUST NOT apply `glassEffect` to content-layer views** — the graph canvas, lists, tables, charts are content. Standard materials and semantic colors only.
+3. **MAY** use at most **one** custom glass element: a floating filter/zoom HUD over the graph canvas, styled `.glassEffect(.regular, in: RoundedRectangle(...))` — regular, not clear: the canvas is a typical (not media-rich) background, and `.regular` is the legibility-preserving default. If more than one glass element coexists, wrap them in `GlassEffectContainer` (also the performance-correct form). This is the only sanctioned custom use (HIG: sparingly, most important functional elements).
+4. **MUST NOT** use the `.clear` variant anywhere in v1 (no media-rich backgrounds).
+5. **MUST** verify legibility under: Dark Mode on/off, Reduce Transparency on, Increase Contrast on, and the system "preferred Liquid Glass" setting (automatic via system components — the test is that nothing custom breaks).
+6. **Navigation hierarchy:** HIG's post-Liquid-Glass emphasis on a clear navigation structure maps to: sidebar (FR-1) → destination content → inspector (FR-2) drill-down. No content-level navigation hidden inside the canvas.
+
+### 6.2 App structure (SwiftUI)
+
+```
+AglogViewer/ (Xcode project: desktop/macos/)
+  AglogApp.swift            @main App; WindowGroup("Aglog"); Settings scene
+  AppModel.swift            @Observable: connection state, meta polling, URL/token config
+  ApiClient.swift           async/await endpoints; fixture-decoding unit tests (spec/fixtures/v1)
+  Views/
+    ContentView.swift       NavigationSplitView { Sidebar } content: { destination }
+    SidebarView.swift       sections: Projects (from /projects), Library, Curation
+    GraphView.swift         Canvas + force layout (ForceLayout.swift, value type, unit-tested)
+    TimelineView.swift     Table (at, kind, summary, agent) + session sections
+    KnowledgeView.swift     List newest-first, term search
+    ReviewView.swift        findings grouped by kind, Apply button → LinkDialog
+    InspectorView.swift     .inspector(isPresented:) — document fields, clickable refs
+    EmptyErrorStates.swift  reusable state views
+    LinkDialog.swift        subject/predicate/object pickers → POST /link
+  Support/
+    NodeTypeColor.swift     7 asset-catalog colors (light/dark variants)
+    MarkdownExport.swift    save /workstream bytes via NSSavePanel (SwiftUI fileExporter)
+    ServerLauncher.swift    Process-run `aglog serve` (FR-18), only on user action
+  Resources/
+    Assets.xcassets         app icon (layered, light/dark/clear/tinted via Icon Composer), colors
+    Localizable.xcstrings   en-US catalog
+```
+
+- **Charts:** `import Charts` — activity-per-day histogram (FR-9), styled with semantic colors only.
+- **Type filter & time window:** toolbar `Menu` + `Picker` (segmented for window). Search: `.searchable` in the toolbar (scope: current view).
+- **Keyboard:** ⌘F search, ⌘1 Graph, ⌘2 Timeline, ⌘3 Knowledge, ⌘4 Review, ⌘E export workstream, ↑/↓ list selection. Menus: standard app/Edit/View/Help plus a Graph menu (zoom in/out/fit, type filters).
+- **Graph implementation:** `Canvas` (vector, scales to NFR-1 budgets) or Metal only if profiling demands. Node accessibility via `accessibilityChildren` mapping canvas nodes to hidden list elements (NFR-4b).
+- **App icon:** layered design per the Liquid Glass icon guidance (simple, filled, overlapping semi-transparent shapes; system applies reflection/refraction; variants default/dark/clear/tinted; compose in Icon Composer).
+- **Typography/colors:** system font and semantic text colors exclusively (`.primary`, `.secondary`, `.tint`); node type colors from the asset catalog with dark variants. Dynamic Type respected in all text except canvas labels (which follow window zoom).
+
+### 6.3 Milestones (implementation order)
+
+| M | Scope | Acceptance |
+|---|---|---|
+| M1 | ApiClient + fixture tests, AppModel + /meta polling, shell window with sidebar placeholders, Settings | Fixture tests pass; status indicator flips when `aglog serve` starts/stops |
+| M2 | Graph view (layout, pan/zoom/drag/select), inspector drill-down, filters, search dimming | FR-4…FR-7, NFR-1 smoke on fixture graph (1k nodes) |
+| M3 | Timeline, cadence chart, Knowledge view, full-text search, workstream export | FR-8…FR-12 |
+| M4 | Review findings, link dialog + apply, server launch affordance, empty/error states, a11y + Liquid Glass checklists | FR-13…FR-20; §6.4 checklists signed off |
+
+### 6.4 macOS acceptance checklists
+
+**Liquid Glass / appearance:** standard toolbar/sidebar/inspector intact (no custom backgrounds); exactly zero-or-one custom glass elements; correct under Dark Mode, Reduce Transparency, Increase Contrast, preferred-Liquid-Glass setting; no hardcoded colors; scroll edge effect visible on long lists.
+**Accessibility:** Accessibility Inspector audit of all views; graph nodes reachable via keyboard and announced (label + type); VoiceOver reads timeline/knowledge equivalently; Full Keyboard Navigation pass.
+**Behavior:** every FR-1…FR-20 verified against a live server with fixture data; disconnect/reconnect preserves view state; export bytes identical to CLI `aglog workstream` output (diff).
+**Platform:** universal binary (arm64 + x86_64), notarized build pipeline documented (distribution method TBD — see open questions).
+
+### 6.5 macOS code standards
+
+The Go side's engineering standards (plan → "Engineering standards" section) apply in full; Swift-specific conformance:
+
+- **Access control:** domain/model types expose `internal` initializers with `private` fields plus computed properties/methods; views receive values and never reach into model internals. `ApiClient` is defined behind a `protocol AglogServicing` (one async method per §3.2 endpoint); views depend on the protocol, so fixture-driven previews and tests need no server.
+- **Concurrency:** Swift 6 language mode; app state in a single `@Observable AppModel`; UI work on the main actor; no data races.
+- **TDD:** every `AglogServicing` method decodes `spec/fixtures/v1/*.json` in unit tests (zero network); `ForceLayout` is a pure value type with unit tests before `GraphView` exists; FR behaviors verified per milestone per §6.3.
+- **Git:** same Conventional Commits (`feat(mac): …`, `fix(mac): …`), green main, one milestone slice per commit series.
+
+## 7. Future platform conformance (non-normative sketch)
+
+Same API, same FR-1…FR-20, same state matrix; platform design language swaps:
+- **Windows 11:** WinUI 3, Fluent 2 (Mica/Acrylic materials, Segoe UI Variable, Community Toolkit graph layout or custom). MUST NOT imitate Liquid Glass.
+- **Linux:** GTK 4 + libadwaita (Adwaita styles, accent color scheme), GSK-rendered canvas.
+Both MUST consume `spec/fixtures/v1` in client tests and pass the same behavioral FR checklist; §3.3 is the conformance gate.
+
+## 8. Change process
+
+- This spec is versioned; API breaking changes → `/api/v2/` + spec 2.0. Additive fields don't bump.
+- Fixture files are part of the spec; server PRs that change response shapes MUST update fixtures and note it.
+- A platform implementation claims "Aglog Desktop 1.0 conformant" when: FR-1…FR-20 verified, fixtures pass, §5 matrix honored, and its platform checklist (§6.4-style) is documented in the repo.
+
+## 9. References
+
+- Apple HIG — Materials (Liquid Glass, standard materials, platform considerations): developer.apple.com/design/human-interface-guidelines/materials
+- Apple — Adopting Liquid Glass (visual refresh, navigation, controls, icons): developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass
+- Apple SwiftUI — Applying Liquid Glass to custom views; `View.glassEffect(_:in:)`; `GlassEffectContainer`; `Glass` (variants `.regular`, `.clear`): developer.apple.com/documentation/swiftui/
+- aglog implementation plan: `.hermes/plans/2026-11-30_104919-agent-activity-graph.md` (schema, CLI, review semantics, workstream rendering)
+- TerminusDB document API reference (fields flow through from the aglog schema): terminusdb.com/docs/document-insertion
