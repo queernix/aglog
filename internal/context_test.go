@@ -34,7 +34,7 @@ func TestContextReport(t *testing.T) {
 		parseActivity(map[string]any{"@id": "Activity/a1", "kind": "fix",
 			"summary": "fixed sacct regex guard", "at": "2026-11-30T09:00:00Z"}),
 	}
-	out := ContextReport(knowledge, activities, concepts, []string{"sacct"}, 10)
+	out := ContextReport(knowledge, activities, concepts, []string{"sacct"}, 10, nil)
 	if !strings.Contains(out, "sacct ElapsedRaw is seconds") || !strings.Contains(out, "fixed sacct regex guard") {
 		t.Fatalf("missing expected hits:\n%s", out)
 	}
@@ -180,7 +180,7 @@ func TestContextDocsSearchPath(t *testing.T) {
 	ts := stub.server(t)
 	defer ts.Close()
 
-	knowledge, activities, concepts, err := contextDocs(searchStubClient(ts), "searchterm", 3)
+	knowledge, activities, concepts, dist, err := contextDocs(searchStubClient(ts), "searchterm", 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,10 +203,85 @@ func TestContextDocsSearchPath(t *testing.T) {
 		t.Fatalf("concepts: %+v", concepts)
 	}
 	// the rendered report keeps its exact shape
-	out := ContextReport(knowledge, activities, concepts, []string{"searchterm"}, 3)
+	out := ContextReport(knowledge, activities, concepts, []string{"searchterm"}, 3, dist)
 	if !strings.Contains(out, "## Knowledge\n- [Knowledge/k1] searchterm lesson") ||
 		!strings.Contains(out, "## Activities\n- [Activity/a1] fix: searchterm act") {
 		t.Fatalf("rendered report shape changed:\n%s", out)
+	}
+}
+
+// TestContextReportTermPathByteIdentity pins the F1 constraint: the pure
+// term path (nil searchDist) must render byte-identically to the
+// pre-search renderer. The golden below was captured from the ORIGINAL
+// implementation (git worktree at 64a61b1, before the search-signal
+// parameter existed) run on this exact corpus — any byte is a regression.
+// The corpus exercises every term-path behavior: score ranking, the
+// recency tiebreak between equal scores, about-label rendering, the
+// zero-score drop (k2/a2) and the limit cap (k4 scores but is cut).
+func TestContextReportTermPathByteIdentity(t *testing.T) {
+	concepts := []Concept{
+		parseConcept(map[string]any{"@id": "Concept/sacct", "label": "sacct"}),
+		parseConcept(map[string]any{"@id": "Concept/cert-manager", "label": "cert-manager"}),
+	}
+	knowledge := []Knowledge{
+		parseKnowledge(map[string]any{"@id": "Knowledge/k1", "statement": "sacct ElapsedRaw is seconds",
+			"at": "2026-11-30T10:00:00Z", "about": []any{"Concept/sacct"}}),
+		parseKnowledge(map[string]any{"@id": "Knowledge/k2", "statement": "unrelated lesson",
+			"at": "2026-11-30T11:00:00Z"}),
+		parseKnowledge(map[string]any{"@id": "Knowledge/k3", "statement": "sacct retry guard lesson",
+			"detail": "guard the regex", "at": "2026-11-29T09:00:00Z"}),
+		parseKnowledge(map[string]any{"@id": "Knowledge/k4", "statement": "sacct low-score lesson",
+			"at": "2026-11-28T09:00:00Z"}),
+	}
+	activities := []Activity{
+		parseActivity(map[string]any{"@id": "Activity/a1", "kind": "fix", "summary": "fixed sacct regex guard",
+			"at": "2026-11-30T09:00:00Z"}),
+		parseActivity(map[string]any{"@id": "Activity/a2", "kind": "deploy", "summary": "deployed terminusdb",
+			"at": "2026-11-30T12:00:00Z"}),
+		parseActivity(map[string]any{"@id": "Activity/a3", "kind": "fix", "summary": "sacct guard followup",
+			"at": "2026-11-30T08:30:00Z"}),
+	}
+	const golden = "## Knowledge\n" +
+		"- [Knowledge/k1] sacct ElapsedRaw is seconds (about: sacct; 2026-11-30T10:00:00Z)\n" +
+		"- [Knowledge/k3] sacct retry guard lesson (about: ; 2026-11-29T09:00:00Z)\n" +
+		"## Activities\n" +
+		"- [Activity/a1] fix: fixed sacct regex guard (2026-11-30T09:00:00Z)\n" +
+		"- [Activity/a3] fix: sacct guard followup (2026-11-30T08:30:00Z)\n"
+	if out := ContextReport(knowledge, activities, concepts, []string{"sacct", "guard"}, 2, nil); out != golden {
+		t.Fatalf("term path drifted from the pre-search golden:\n got: %q\nwant: %q", out, golden)
+	}
+}
+
+// TestContextRendersZeroTermScoreSearchHit pins the F1 fix: on the search
+// path, a hit whose statement shares NO term with the query (a semantic-only
+// match, e.g. "bad weather crossing availability" → "harbor bridge ... severe
+// storms") must still render. The term path would drop it (score 0); only the
+// search path can produce it, so this is the deterministic stub twin of the
+// harbor-bridge live gate in TestContextSearchPathLive.
+func TestContextRendersZeroTermScoreSearchHit(t *testing.T) {
+	stub := newContextStub()
+	stub.searchHits = `[{"id":"Knowledge/k1","distance":0.35}]`
+	stub.docs = map[string][]byte{
+		"Knowledge/k1": []byte(`{"@type":"Knowledge","@id":"Knowledge/k1","statement":"The harbor bridge closes during severe storms for safety","at":"2026-11-30T10:00:00Z","about":[]}`),
+	}
+	stub.lists = map[string][]byte{
+		"Concept": []byte(`[]`),
+	}
+	ts := stub.server(t)
+	defer ts.Close()
+
+	knowledge, activities, concepts, dist, err := contextDocs(searchStubClient(ts), "stormy weather passage", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(knowledge) != 1 || knowledge[0].Statement() != "The harbor bridge closes during severe storms for safety" {
+		t.Fatalf("knowledge from search hits: %+v", knowledge)
+	}
+	// zero term overlap with "stormy weather passage" — the renderer must
+	// still surface it because it arrived as a search hit.
+	out := ContextReport(knowledge, activities, concepts, []string{"stormy", "weather", "passage"}, 3, dist)
+	if !strings.Contains(out, "## Knowledge\n- [Knowledge/k1] The harbor bridge closes during severe storms for safety") {
+		t.Fatalf("semantic-only search hit (term score 0) missing from report:\n%q", out)
 	}
 }
 
@@ -224,7 +299,7 @@ func TestContextDocsFallbackOnSearchError(t *testing.T) {
 	ts := stub.server(t)
 	defer ts.Close()
 
-	knowledge, activities, concepts, err := contextDocs(searchStubClient(ts), "term", 3)
+	knowledge, activities, concepts, dist, err := contextDocs(searchStubClient(ts), "term", 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +318,7 @@ func TestContextDocsFallbackOnSearchError(t *testing.T) {
 	if len(concepts) != 1 {
 		t.Fatalf("concepts: %+v", concepts)
 	}
-	out := ContextReport(knowledge, activities, concepts, []string{"term"}, 3)
+	out := ContextReport(knowledge, activities, concepts, []string{"term"}, 3, dist)
 	if !strings.Contains(out, "fallback term lesson") || !strings.Contains(out, "fallback term act") {
 		t.Fatalf("fallback report missing hits:\n%s", out)
 	}
@@ -265,7 +340,7 @@ func TestContextDocsFallbackOnEmptySearch(t *testing.T) {
 	ts := stub.server(t)
 	defer ts.Close()
 
-	knowledge, activities, concepts, err := contextDocs(searchStubClient(ts), "term", 3)
+	knowledge, activities, concepts, dist, err := contextDocs(searchStubClient(ts), "term", 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +359,7 @@ func TestContextDocsFallbackOnEmptySearch(t *testing.T) {
 	if len(concepts) != 1 {
 		t.Fatalf("concepts: %+v", concepts)
 	}
-	out := ContextReport(knowledge, activities, concepts, []string{"term"}, 3)
+	out := ContextReport(knowledge, activities, concepts, []string{"term"}, 3, dist)
 	if !strings.Contains(out, "## Knowledge\n- [Knowledge/k1] lag term lesson") ||
 		!strings.Contains(out, "## Activities\n- [Activity/a1] fix: lag term act") {
 		t.Fatalf("fallback report after empty search missing hits:\n%s", out)
@@ -321,28 +396,31 @@ func TestContextSearchFallbackLive(t *testing.T) {
 }
 
 // TestContextSearchPathLive proves the search seam is live on a vector-enabled
-// stack — the inverse of TestContextSearchFallbackLive: /api/search answers,
-// the seeded lesson is among its hits, and CmdContext renders it. contextDocs
-// only takes the fallback on a search error, so a successful search here means
-// the run went through the /api/search path. Skips when search is unavailable
-// (the fallback test covers that stack).
+// stack — the inverse of TestContextSearchFallbackLive. The seeded lesson
+// shares ZERO terms with the context query, so only the /api/search path can
+// surface it (the term path scores it 0 and drops it): a rendered hit
+// discriminates the search path, not just the fallback boundary. contextDocs
+// falls back on a search error OR an empty result, so the run below (search
+// answered with the seeded hit) took the search path. Skips when search is
+// unavailable (the fallback test covers that stack).
 func TestContextSearchPathLive(t *testing.T) {
 	setupCmdDB(t)
 	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Context Search Live"}); err != nil {
 		t.Fatal(err)
 	}
-	const seeded = "TerminusDB hybrid search serves the agent log on 6363"
-	if err := CmdKnow([]string{seeded, "--about", "terminusdb"}); err != nil {
+	const seeded = "The harbor bridge closes during severe storms for safety"
+	if err := CmdKnow([]string{seeded, "--about", "harbor-bridge"}); err != nil {
 		t.Fatal(err)
 	}
 
 	c := NewClient(LoadConfig())
 	// Docs: a freshly committed document indexes asynchronously; the first
 	// search can be empty while the catch-up runs. Retry a bounded window.
+	const query = "bad weather crossing availability"
 	var hitID string
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
-		hits, err := c.Search("terminusdb hybrid search lesson", SearchHybrid, []string{"Knowledge", "Activity"}, 6)
+		hits, err := c.Search(query, SearchHybrid, []string{"Knowledge", "Activity"}, 6)
 		if err != nil {
 			t.Skipf("search unavailable on this stack (%v) — vector stack required", err)
 		}
@@ -368,19 +446,22 @@ func TestContextSearchPathLive(t *testing.T) {
 		t.Fatal("seeded lesson not in hybrid search hits after 30s (index catch-up)")
 	}
 
-	// fts mode must answer too — the seam is real, not vector-only.
-	if _, err := c.Search("terminusdb hybrid search lesson", SearchFTS, []string{"Knowledge", "Activity"}, 6); err != nil {
+	// fts mode must answer too — the seam is real, not vector-only. (A
+	// semantic-only query may legitimately return zero fts hits; answering
+	// HTTP 200 is what matters.)
+	if _, err := c.Search(query, SearchFTS, []string{"Knowledge", "Activity"}, 6); err != nil {
 		t.Fatalf("fts search failed after hybrid succeeded: %v", err)
 	}
 
-	// CmdContext must render the seeded hit via the search path (search
-	// answered above, so contextDocs did not fall back).
+	// CmdContext must render the seeded hit via the search path — the query
+	// shares no term with the statement, so a render here can ONLY come from
+	// /api/search (this is the harbor-bridge F1 gate, live).
 	out := captureStdout(t, func() {
-		if err := CmdContext([]string{"terminusdb", "--count", "3"}); err != nil {
+		if err := CmdContext([]string{query, "--count", "3"}); err != nil {
 			t.Errorf("CmdContext: %v", err)
 		}
 	})
 	if !strings.Contains(out, seeded) {
-		t.Fatalf("search-path run missing seeded hit:\n%s", out)
+		t.Fatalf("search-path run missing semantic-only seeded hit:\n%s", out)
 	}
 }

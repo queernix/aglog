@@ -236,7 +236,7 @@ func TestPerfSmoke(t *testing.T) {
 		return len(d.Sessions) + len(d.Activities) + len(d.Knowledge)
 	})
 	bench("context fallback (new seam)", func() int {
-		k, a, _, err := contextDocs(c, "terminusdb indexing", 10)
+		k, a, _, _, err := contextDocs(c, "terminusdb indexing", 10)
 		if err != nil {
 			t.Fatal(err)
 		}

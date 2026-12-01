@@ -1,21 +1,26 @@
 package internal
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
 
 // setupCmdDB is the Phase 2 test convention: ping the live server, point
-// AGLOG_DB at the throwaway command-test DB, recreate it via CmdInit, and
-// run commands from a temp cwd (data accumulates within a run — use unique
-// project/concept names per test).
+// AGLOG_DB at a throwaway command-test DB, recreate it via CmdInit, and run
+// commands from a temp cwd (data accumulates within a run — use unique
+// project/concept names per test). The DB name embeds full nanos (the
+// testClient pattern): a fixed name collided live with a concurrently
+// running sibling suite (DatabaseAlreadyExists / Unservable /
+// DocumentIdAlreadyExists), so every run gets its own DB and drops it on
+// cleanup.
 func setupCmdDB(t *testing.T) {
 	t.Helper()
 	c := NewClient(LoadConfig())
 	if !c.Ping() {
 		t.Skipf("TerminusDB not reachable at %s — start it: docker compose up -d", c.cfg.URL)
 	}
-	t.Setenv("AGLOG_DB", "aglog_cmd_test")
+	t.Setenv("AGLOG_DB", fmt.Sprintf("aglog_cmd_test_%d", timeNowNanos()))
 	// Rebuild the client AFTER the env override: the first one points at the
 	// real default DB, so deleting with it would destroy admin/agentlog.
 	c = NewClient(LoadConfig())
@@ -23,6 +28,7 @@ func setupCmdDB(t *testing.T) {
 	if err := CmdInit(nil); err != nil {
 		t.Fatalf("CmdInit: %v", err)
 	}
+	t.Cleanup(func() { _ = c.DeleteDB() })
 	chdirTemp(t)
 }
 

@@ -20,6 +20,14 @@ func CmdInit(args []string) error {
 	if err := c.ApplySchema(SchemaDocs()); err != nil {
 		return err
 	}
-	fmt.Printf("ok %s/%s (schema: %d classes)\n", c.cfg.Account, c.cfg.DB, len(SchemaDocs()))
+	// SchemaDocs also carries the @context document (vector-search config),
+	// which is not a class — count real classes only.
+	classes := 0
+	for _, d := range SchemaDocs() {
+		if d["@type"] == "Class" {
+			classes++
+		}
+	}
+	fmt.Printf("ok %s/%s (schema: %d classes)\n", c.cfg.Account, c.cfg.DB, classes)
 	return nil
 }
