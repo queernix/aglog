@@ -22,6 +22,9 @@ Usage:
   aglog workstream [--project P] [--days N]
   aglog graph [--days N]
   aglog serve [--port 8787] [--token SECRET]
+  aglog mcp                                      MCP stdio server (tools:
+                                                 aglog_query, aglog_log,
+                                                 aglog_know, aglog_session)
 
 Env: AGLOG_URL AGLOG_USER AGLOG_KEY AGLOG_ACCOUNT AGLOG_DB
 `
@@ -53,6 +56,8 @@ func main() {
 		err = internal.CmdGraph(os.Args[2:])
 	case "serve":
 		err = internal.CmdServe(os.Args[2:])
+	case "mcp":
+		err = internal.CmdMCP(os.Args[2:])
 	// Remaining dispatch lines are uncommented as each command lands
 	// (Tasks 13-18), keeping main green at every commit.
 	default:
