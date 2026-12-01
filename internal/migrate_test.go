@@ -703,6 +703,64 @@ func TestCmdMigrateListAndDispatch(t *testing.T) {
 	}
 }
 
+// TestCmdMigrateEnforcesRegistryOrder (Task 18g fix, red-first): `aglog
+// migrate <id>` must REFUSE with intent when any EARLIER registry entry is
+// not yet applied — applying 002 on an unmigrated DB used to surface the
+// engine's raw api:SchemaCheckFailure ('not_a_class_or_base_type Actor')
+// instead. The refusal names the first pending predecessor and writes
+// nothing; in-order application still succeeds end to end.
+func TestCmdMigrateEnforcesRegistryOrder(t *testing.T) {
+	db := fmt.Sprintf("aglog_migrate_order_%d", timeNowNanos())
+	t.Setenv("AGLOG_DB", db)
+	c := NewClient(LoadConfig())
+	_ = c.DeleteDB()
+	t.Cleanup(func() { _ = c.DeleteDB() })
+	if err := c.CreateDB("cli", "migrate order"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ApplySchema(legacySchemaDocs()); err != nil {
+		t.Fatal(err)
+	}
+
+	err := CmdMigrate([]string{"002"})
+	if err == nil {
+		t.Fatal("applying 002 on an unmigrated DB must refuse")
+	}
+	if !strings.Contains(err.Error(), "apply migration 001 first") {
+		t.Fatalf("the refusal must name the first pending predecessor, got: %v", err)
+	}
+	if strings.Contains(err.Error(), "SchemaCheckFailure") ||
+		strings.Contains(err.Error(), "not_a_class_or_base_type") {
+		t.Fatalf("the refusal must be intent, not a raw engine error: %v", err)
+	}
+
+	// The refusal wrote nothing: no records, schema untouched.
+	recs, err := AppliedMigrations(c)
+	if err != nil || len(recs) != 0 {
+		t.Fatalf("refusal must write no MigrationRecords: %v %v", recs, err)
+	}
+	schema, err := c.ListSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	act := findClass(t, schema, "Activity")
+	if _, ok := act["actors"]; ok {
+		t.Fatalf("refusal must not touch the schema: %v", act["actors"])
+	}
+
+	// In-order application still succeeds end to end.
+	if err := CmdMigrate([]string{"001"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdMigrate([]string{"002"}); err != nil {
+		t.Fatal(err)
+	}
+	recs, err = AppliedMigrations(c)
+	if err != nil || len(recs) != 2 {
+		t.Fatalf("in-order apply must land both records: %v %v", recs, err)
+	}
+}
+
 // --- actor resolution at log time (live) ------------------------------------------
 
 func TestResolveActivityActors(t *testing.T) {
