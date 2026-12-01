@@ -1,4 +1,4 @@
-module aglog
+module github.com/queernix/aglog
 
 go 1.27
 
