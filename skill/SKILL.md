@@ -2,6 +2,8 @@
 name: agent-activity-graph
 description: "Use when doing work: log and query the agent activity graph."
 version: 1.0.0
+author: Hermes Agent
+license: MIT
 metadata:
   hermes:
     tags: [knowledge-graph, audit, terminusdb, aglog]
@@ -16,7 +18,7 @@ A persistent TerminusDB knowledge graph of agent work. Every session, milestone,
 and durable lesson is logged with provenance; concepts link work across projects
 and time. The `aglog` CLI is the only writer.
 
-## When to log (and when not to)
+## When to Use
 
 - **Session start** — first command of a task: `aglog session start --agent hermes --project <name>`
 - **Milestones** — after each meaningful unit of work: 2–5 `aglog log` calls per
