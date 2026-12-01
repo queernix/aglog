@@ -1,6 +1,6 @@
 ---
 name: agent-activity-graph
-description: "Use when starting or wrapping a work session, hitting a milestone, learning a durable fact, or needing prior project knowledge — log to and query the TerminusDB activity graph with the aglog CLI."
+description: "Use when doing work: log and query the agent activity graph."
 version: 1.0.0
 metadata:
   hermes:
@@ -8,6 +8,9 @@ metadata:
 ---
 
 # Agent Activity Graph
+
+Use when starting or wrapping a work session, hitting a milestone, learning a
+durable fact, or needing prior project knowledge.
 
 A persistent TerminusDB knowledge graph of agent work. Every session, milestone,
 and durable lesson is logged with provenance; concepts link work across projects
