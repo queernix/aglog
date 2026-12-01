@@ -467,7 +467,9 @@ func writeFixturesTo(t *testing.T, dir string) {
 		RenderWorkstream(projects[0], sessions, activities, knowledge),
 		"generated "+now.Format(time.RFC3339))
 	writeRaw("workstream.md", []byte(md))
-	write("review.json", BuildReviewFindings(projects, sessions, activities, knowledge, concepts, now, 7))
+	// review.json: the pure composition (in-memory producer + renderer) —
+	// deterministic over the fixed clock, no server (§3.3).
+	write("review.json", ReviewFromDocs(projects, sessions, activities, knowledge, concepts, now, 7))
 	write("link.json", map[string]string{"result": "linked"})
 	write("error-not-found.json", errorEnvelope("not_found", "Concept/missing not found"))
 	write("error-bad-request.json", errorEnvelope("bad_request", "id parameter required"))
