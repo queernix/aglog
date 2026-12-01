@@ -24,6 +24,7 @@ func CmdLog(args []string) error {
 	relatedTo := fs.String("related-to", "", "comma-separated related Activity ids")
 	partOf := fs.String("part-of", "", "parent Activity id")
 	sessionID := fs.String("session", "", "override session id (default: state file)")
+	repo := fs.String("repo", "", "repository slug — attaches Artifact.repository to every artifact of this entry")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -32,6 +33,13 @@ func CmdLog(args []string) error {
 	}
 	if !slices.Contains(activityKinds, *kind) {
 		return fmt.Errorf("unknown kind %q (allowed: %s)", *kind, strings.Join(activityKinds, ", "))
+	}
+	// PINNED DECISION (Task 18e): --repo without --artifacts is an ERROR, not
+	// a silent no-op — the repository edge attaches to the entry's artifacts,
+	// so there would be nothing to attach and user intent would be dropped.
+	// Checked before any write so no partial state is recorded.
+	if *repo != "" && *artifacts == "" {
+		return errors.New("--repo requires --artifacts (the repository edge attaches to the entry's artifacts)")
 	}
 
 	st, found, err := ReadState()
@@ -58,11 +66,25 @@ func CmdLog(args []string) error {
 	if err != nil {
 		return err
 	}
+	// --repo (Task 18e): ensure the Repository node; remote/path are not
+	// settable from `log` (empty args leave stored values alone).
+	var repoID string
+	if *repo != "" {
+		repoID, err = EnsureRepository(c, *repo, "", "")
+		if err != nil {
+			return err
+		}
+	}
 	var artifactIDs []string
 	for _, p := range splitCSV(*artifacts) {
 		id, err := EnsureArtifact(c, p, *artifactsKind)
 		if err != nil {
 			return err
+		}
+		if repoID != "" {
+			if err := attachArtifactRepository(c, id, repoID, agent); err != nil {
+				return err
+			}
 		}
 		artifactIDs = append(artifactIDs, id)
 	}
@@ -112,4 +134,25 @@ func CmdLog(args []string) error {
 	}
 	fmt.Println(ids[0])
 	return nil
+}
+
+// attachArtifactRepository sets Artifact.repository on an existing artifact
+// via read-modify-write (PUT replaces wholesale, so the full fetched document
+// is re-sent with the new edge). Idempotent: an artifact already pointing at
+// repoID is left untouched (no commit). A differing existing repository is
+// overwritten — the caller logging the artifact declares its repo, and the
+// repository edge + hash-shaped path identify commits sufficiently (Task 18e).
+func attachArtifactRepository(c *Client, artifactID, repoID, author string) error {
+	doc, found, err := c.GetOne(artifactID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("artifact %s not found in db", artifactID)
+	}
+	if str(doc, "repository") == repoID {
+		return nil
+	}
+	doc["repository"] = repoID
+	return c.Replace(doc, author, "attach artifact repository "+repoID)
 }

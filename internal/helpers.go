@@ -201,6 +201,68 @@ func EnsureArtifact(c *Client, path, kind string) (string, error) {
 	return id, nil
 }
 
+// EnsureRepository returns the Repository id (Repository/<slug>), creating
+// the document when absent (plan Task 18e). The name is Slugified to the
+// canonical slug — the Lexical key and the join key — so differently-written
+// names dedupe onto one node. remote/path follow EnsureAglogQuery's
+// Replace-on-drift semantics with one refinement, pinned by test: a
+// NON-EMPTY argument overwrites a differing stored value; an EMPTY argument
+// LEAVES the stored value alone (PUT replaces wholesale, so an empty-side
+// drift merge re-sends the stored value). Re-running with no optional flags
+// is therefore always a no-op and never erases stored remote/path.
+func EnsureRepository(c *Client, name, remote, path string) (string, error) {
+	slug := Slugify(name)
+	if slug == "" {
+		return "", errors.New("ensure repository: name is empty")
+	}
+	id := "Repository/" + slug
+	doc, found, err := c.GetOne(id)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		if _, err := c.Post([]map[string]any{repositoryBody(id, slug, remote, path)}, "aglog", "ensure repository "+slug, false); err != nil {
+			// Lost a create race with another agent ensuring the same repo:
+			// one re-read, then the drift merge runs against the winner's doc.
+			d, won := createRaceDoc(c, id, err)
+			if !won {
+				return "", err
+			}
+			doc = d
+		} else {
+			return id, nil
+		}
+	}
+	// Drift merge: replace only when a non-empty arg differs from the stored
+	// value; empty args preserve the stored values in the replacement body.
+	if (remote != "" && str(doc, "remote") != remote) || (path != "" && str(doc, "path") != path) {
+		body := repositoryBody(id, slug, remote, path)
+		if remote == "" && str(doc, "remote") != "" {
+			body["remote"] = str(doc, "remote")
+		}
+		if path == "" && str(doc, "path") != "" {
+			body["path"] = str(doc, "path")
+		}
+		if err := c.Replace(body, "aglog", "ensure repository "+slug); err != nil {
+			return "", err
+		}
+	}
+	return id, nil
+}
+
+// repositoryBody builds a Repository payload with only the non-empty
+// optional fields present.
+func repositoryBody(id, slug, remote, path string) map[string]any {
+	body := map[string]any{"@type": "Repository", "@id": id, "name": slug}
+	if remote != "" {
+		body["remote"] = remote
+	}
+	if path != "" {
+		body["path"] = path
+	}
+	return body
+}
+
 // EnsureAglogQuery pins a versioned reference query document idempotently
 // (plan Task 18c): AglogQuery/<name> is created when absent and replaced
 // when the stored version or AST differ from the caller's. The repo embeds

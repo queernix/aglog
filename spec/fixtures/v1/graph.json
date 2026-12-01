@@ -44,6 +44,11 @@
       "id": "Artifact/report-csv",
       "type": "Artifact",
       "label": "report.csv"
+    },
+    {
+      "id": "Repository/aglog",
+      "type": "Repository",
+      "label": "aglog"
     }
   ],
   "links": [
@@ -56,6 +61,11 @@
       "source": "Session/s1",
       "target": "Project/xdmod",
       "rel": "project"
+    },
+    {
+      "source": "Session/s1",
+      "target": "Repository/aglog",
+      "rel": "repository"
     },
     {
       "source": "Activity/a1",
@@ -106,6 +116,16 @@
       "source": "Knowledge/k2",
       "target": "Knowledge/k1",
       "rel": "supersedes"
+    },
+    {
+      "source": "Project/xdmod",
+      "target": "Repository/aglog",
+      "rel": "repositories"
+    },
+    {
+      "source": "Artifact/report-csv",
+      "target": "Repository/aglog",
+      "rel": "repository"
     }
   ]
 }

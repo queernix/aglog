@@ -1,10 +1,9 @@
 package internal
 
 // SchemaDocs is the canonical agentlog schema: the @context document (the
-// store_indices gate for automatic indexing) plus 8 classes — 7 UuidV7-keyed
+// store_indices gate for automatic indexing) plus 9 classes — 7 UuidV7-keyed
 // document classes (caller-supplied @id allowed; server mints time-ordered
-// ids when omitted) and the Lexical-keyed AglogQuery class for pinned
-// reference queries.
+// ids when omitted) and the Lexical-keyed AglogQuery and Repository classes.
 // Required Set properties must be present on insert (empty array is legal).
 //
 // Search (TerminusDB 12.1 vectorlink): the @context carries
@@ -38,14 +37,19 @@ func SchemaDocs() []map[string]any {
 			"description": opt("xsd:string")},
 
 		{"@type": "Class", "@id": "Project", "@key": key,
-			"name":        "xsd:string",
-			"description": opt("xsd:string"),
-			"status":      opt("xsd:string"),
-			"started_at":  opt("xsd:dateTime")},
+			// repositories: plain Set — 12.1.0-rc3 rejects Optional(Set)
+			// ("optional_has_no_class") but treats Set properties as
+			// optional-on-insert, so absent stays legal for existing docs.
+			"name":         "xsd:string",
+			"description":  opt("xsd:string"),
+			"status":       opt("xsd:string"),
+			"started_at":   opt("xsd:dateTime"),
+			"repositories": set("Repository")},
 
 		{"@type": "Class", "@id": "Session", "@key": key,
 			"agent":      "Agent",
 			"project":    opt("Project"),
+			"repository": opt("Repository"),
 			"started_at": opt("xsd:dateTime"),
 			"ended_at":   opt("xsd:dateTime"),
 			"summary":    opt("xsd:string"),
@@ -81,9 +85,20 @@ func SchemaDocs() []map[string]any {
 				"{{statement}}. {{detail}}")},
 
 		{"@type": "Class", "@id": "Artifact", "@key": key,
-			"path": "xsd:string",
-			"kind": opt("xsd:string"),
-			"at":   "xsd:dateTime"},
+			"path":       "xsd:string",
+			"kind":       opt("xsd:string"),
+			"at":         "xsd:dateTime",
+			"repository": opt("Repository")},
+
+		// Repository is the first-class repository node (plan Task 18e): the
+		// canonical slug name is the join key (Lexical), so repo@hash string
+		// conventions become referential edges. remote is the stable identity
+		// across machines; path is a machine-specific convenience.
+		{"@type": "Class", "@id": "Repository",
+			"@key":   map[string]any{"@type": "Lexical", "@fields": []string{"name"}},
+			"name":   "xsd:string",
+			"remote": opt("xsd:string"),
+			"path":   opt("xsd:string")},
 
 		// AglogQuery pins versioned reference WOQL queries (plan Task 18c):
 		// the decision rules of the review computation exist exactly once as
