@@ -9,10 +9,14 @@ import (
 )
 
 // predicateCardinality: true = Set (append, dedup), false = single-valued (overwrite).
+// Covers every edge the schema defines that is curatable post-hoc, including
+// Session.parent (18f) and the three Repository edges (18e):
+// Session.repository / Artifact.repository (single), Project.repositories (Set).
 var predicateCardinality = map[string]bool{
 	"mentions": true, "produced": true, "related_to": true, "about": true,
 	"part_of": false, "supersedes": false, "discovered_in": false,
 	"project": false, "session": false, "agent": false,
+	"parent": false, "repository": false, "repositories": true,
 }
 
 func allowedPredicates() string {

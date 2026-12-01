@@ -11,7 +11,9 @@ package internal
 // simultaneously as the runtime allows.
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -174,5 +176,190 @@ func TestApplyLinkSingleValuedReplace(t *testing.T) {
 	}
 	if _, isList := doc["project"].([]any); isList {
 		t.Fatalf("single-valued property must never hold a list: %v", doc["project"])
+	}
+}
+
+// Link-whitelist completion (schema 18e/18f edges): Session.parent and the
+// three Repository edges exist in the schema but were absent from
+// predicateCardinality, so they could not be curated post-hoc. These tests
+// were written RED — all three predicates failed with predicate_not_allowed
+// before the whitelist amendment.
+
+// seedLinkWhitelistDB provisions a throwaway DB with the subject/object kinds
+// the new predicates need (two+ Sessions, a Project, Repositories, an
+// Activity) and points AGLOG_DB at it so CmdLink hits the same database.
+func seedLinkWhitelistDB(t *testing.T) *Client {
+	t.Helper()
+	c := testClient(t)
+	t.Setenv("AGLOG_DB", c.cfg.DB)
+	if err := c.CreateDB("aglog test", "throwaway"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ApplySchema(SchemaDocs()); err != nil {
+		t.Fatal(err)
+	}
+	seed := []map[string]any{
+		{"@type": "Agent", "@id": "Agent/wl", "name": "wl"},
+		{"@type": "Session", "@id": "Session/wl-a", "agent": "Agent/wl", "started_at": nowUTC()},
+		{"@type": "Session", "@id": "Session/wl-b", "agent": "Agent/wl", "started_at": nowUTC()},
+		{"@type": "Session", "@id": "Session/wl-c", "agent": "Agent/wl", "started_at": nowUTC()},
+		{"@type": "Project", "@id": "Project/wl", "name": "wl", "started_at": nowUTC()},
+		{"@type": "Repository", "@id": "Repository/wl-one", "name": "wl-one"},
+		{"@type": "Repository", "@id": "Repository/wl-two", "name": "wl-two"},
+		{"@type": "Activity", "@id": "Activity/wl", "kind": "implement", "summary": "wl seed",
+			"at": nowUTC(), "session": "Session/wl-a",
+			"mentions": []string{}, "produced": []string{}, "related_to": []string{}},
+	}
+	if _, err := c.Post(seed, "wl", "seed link whitelist gate", false); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// TestLinkParentSessionEdge: `aglog link <Session-A> parent <Session-B>`
+// lands the Session→Session delegation edge; single-valued replace
+// semantics; referential integrity (nonexistent object → ErrNotFound).
+func TestLinkParentSessionEdge(t *testing.T) {
+	c := seedLinkWhitelistDB(t)
+
+	if err := CmdLink([]string{"Session/wl-a", "parent", "Session/wl-b"}); err != nil {
+		t.Fatalf("aglog link Session/wl-a parent Session/wl-b: %v", err)
+	}
+	doc, found, err := c.GetOne("Session/wl-a")
+	if err != nil || !found {
+		t.Fatalf("reread subject: found=%v err=%v", found, err)
+	}
+	if got := str(doc, "parent"); got != "Session/wl-b" {
+		t.Fatalf("parent edge not landed: %v", doc["parent"])
+	}
+
+	// single-valued: relinking to wl-c replaces wl-b, exactly one edge
+	if err := CmdLink([]string{"Session/wl-a", "parent", "Session/wl-c"}); err != nil {
+		t.Fatalf("replace parent: %v", err)
+	}
+	doc, _, _ = c.GetOne("Session/wl-a")
+	if got := str(doc, "parent"); got != "Session/wl-c" {
+		t.Fatalf("parent must be replaced, got %q (doc: %v)", got, doc["parent"])
+	}
+
+	// referential integrity: nonexistent object → ErrNotFound
+	_, err = ApplyLink(c, "Session/wl-a", "parent", "Session/does-not-exist", "wl")
+	if !errors.Is(err, ErrNotFound) || err.Error() != "object Session/does-not-exist not found" {
+		t.Fatalf("object miss: %v", err)
+	}
+}
+
+// TestLinkRepositoryEdge: `repository` (single-valued) lands the edge on both
+// classes that declare it — Session.repository and Artifact.repository.
+func TestLinkRepositoryEdge(t *testing.T) {
+	c := seedLinkWhitelistDB(t)
+
+	res, err := ApplyLink(c, "Session/wl-a", "repository", "Repository/wl-one", "wl")
+	if err != nil || res != "linked" {
+		t.Fatalf("session repository link: res=%q err=%v", res, err)
+	}
+	doc, found, err := c.GetOne("Session/wl-a")
+	if err != nil || !found || str(doc, "repository") != "Repository/wl-one" {
+		t.Fatalf("repository edge not landed: found=%v doc=%v err=%v", found, doc, err)
+	}
+
+	if _, err := c.Post([]map[string]any{
+		{"@type": "Artifact", "@id": "Artifact/wl", "path": "wl.bin", "at": nowUTC()},
+	}, "wl", "artifact seed", false); err != nil {
+		t.Fatal(err)
+	}
+	res, err = ApplyLink(c, "Artifact/wl", "repository", "Repository/wl-one", "wl")
+	if err != nil || res != "linked" {
+		t.Fatalf("artifact repository link: res=%q err=%v", res, err)
+	}
+	doc, _, _ = c.GetOne("Artifact/wl")
+	if got := str(doc, "repository"); got != "Repository/wl-one" {
+		t.Fatalf("artifact repository edge not landed: %v", doc["repository"])
+	}
+}
+
+// TestLinkRepositoriesSetEdge: Project.repositories is a Set — two links
+// append, a duplicate is idempotent (already_linked, no error, still 2 edges).
+func TestLinkRepositoriesSetEdge(t *testing.T) {
+	c := seedLinkWhitelistDB(t)
+
+	res, err := ApplyLink(c, "Project/wl", "repositories", "Repository/wl-one", "wl")
+	if err != nil || res != "linked" {
+		t.Fatalf("first repositories link: res=%q err=%v", res, err)
+	}
+	res, err = ApplyLink(c, "Project/wl", "repositories", "Repository/wl-two", "wl")
+	if err != nil || res != "linked" {
+		t.Fatalf("second repositories link: res=%q err=%v", res, err)
+	}
+	doc, found, err := c.GetOne("Project/wl")
+	if err != nil || !found {
+		t.Fatalf("reread project: found=%v err=%v", found, err)
+	}
+	if got := idList(doc, "repositories"); len(got) != 2 {
+		t.Fatalf("repositories must hold 2 edges, got %v", got)
+	}
+
+	// idempotent duplicate: no error, single edge, result already_linked
+	res, err = ApplyLink(c, "Project/wl", "repositories", "Repository/wl-one", "wl")
+	if err != nil || res != "already_linked" {
+		t.Fatalf("duplicate repositories link: res=%q err=%v", res, err)
+	}
+	doc, _, _ = c.GetOne("Project/wl")
+	if got := idList(doc, "repositories"); len(got) != 2 {
+		t.Fatalf("duplicate edge appended: %v", got)
+	}
+}
+
+// TestLinkWrongTypeSchemaCheck: the whitelist is per-predicate, not
+// per-subject/object type — the store's schema check catches wrong-type
+// edges per transaction. Activity has no parent property, and Session.parent
+// must point at a Session, not a Repository: both must error cleanly.
+func TestLinkWrongTypeSchemaCheck(t *testing.T) {
+	c := seedLinkWhitelistDB(t)
+
+	_, err := ApplyLink(c, "Activity/wl", "parent", "Session/wl-b", "wl")
+	if err == nil {
+		t.Fatal("parent on an Activity must be rejected by the server-side schema check")
+	}
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrPredicateNotAllowed) {
+		t.Fatalf("wrong-subject-type is a schema error, not a sentinel miss: %v", err)
+	}
+	if !strings.Contains(err.Error(), "WOQLSchemaCheckFailure") || !strings.Contains(err.Error(), `"invalid_predicate"`) {
+		t.Fatalf("wrong-subject-type must be an invalid_predicate schema failure: %v", err)
+	}
+
+	_, err = ApplyLink(c, "Session/wl-a", "parent", "Repository/wl-one", "wl")
+	if err == nil {
+		t.Fatal("parent pointing at a Repository must be rejected by the server-side schema check")
+	}
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrPredicateNotAllowed) {
+		t.Fatalf("wrong-object-type is a schema error, not a sentinel miss: %v", err)
+	}
+	if !strings.Contains(err.Error(), "WOQLSchemaCheckFailure") || !strings.Contains(err.Error(), `"instance_not_of_class"`) {
+		t.Fatalf("wrong-object-type must be an instance_not_of_class schema failure: %v", err)
+	}
+}
+
+// TestServeLinkParent: POST /api/v1/link shares ApplyLink, so the serve
+// endpoint gets the new predicates for free — pin parent through the HTTP
+// handler (spec §3.2: link is the only write).
+func TestServeLinkParent(t *testing.T) {
+	ts := serveSetup(t)
+	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Serve Test"}); err != nil {
+		t.Fatal(err)
+	}
+	ss, err := NewClient(LoadConfig()).Sessions()
+	if err != nil || len(ss) != 2 {
+		t.Fatalf("sessions: %d err=%v", len(ss), err)
+	}
+	code, body := httpPostJSON(t, ts.URL+"/api/v1/link", map[string]string{
+		"subject": ss[0].ID(), "predicate": "parent", "object": ss[1].ID(), "author": "desktop",
+	})
+	if code != 200 || !strings.Contains(body, `"result": "linked"`) {
+		t.Fatalf("serve link parent: %d %s", code, body)
+	}
+	code, body = httpBody(t, ts.URL+"/api/v1/doc?id="+ss[0].ID())
+	if code != 200 || !strings.Contains(body, "parent") || !strings.Contains(body, ss[1].ID()) {
+		t.Fatalf("serve doc after parent link: %d %s", code, body)
 	}
 }
