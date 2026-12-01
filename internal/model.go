@@ -82,6 +82,9 @@ func (d Project) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
 
 type Session struct {
 	id, agentID, projectID, repositoryID, startedAt, endedAt, summary, cwd string
+	// Research telemetry (Task 18f): model/provider/parent are optional;
+	// parent is the Session→Session delegation edge.
+	model, provider, parentID string
 }
 
 func (d Session) ID() string           { return d.id }
@@ -93,12 +96,16 @@ func (d Session) StartedAt() string    { return d.startedAt }
 func (d Session) EndedAt() string      { return d.endedAt }
 func (d Session) Summary() string      { return d.summary }
 func (d Session) CWD() string          { return d.cwd }
+func (d Session) Model() string        { return d.model }
+func (d Session) Provider() string     { return d.provider }
+func (d Session) ParentID() string     { return d.parentID }
 
 func parseSession(raw map[string]any) Session {
 	return Session{id: str(raw, "@id"), agentID: str(raw, "agent"), projectID: str(raw, "project"),
 		repositoryID: str(raw, "repository"),
 		startedAt:    str(raw, "started_at"), endedAt: str(raw, "ended_at"),
-		summary: str(raw, "summary"), cwd: str(raw, "cwd")}
+		summary: str(raw, "summary"), cwd: str(raw, "cwd"),
+		model: str(raw, "model"), provider: str(raw, "provider"), parentID: str(raw, "parent")}
 }
 
 func (d Session) Raw() map[string]any {
@@ -121,6 +128,15 @@ func (d Session) Raw() map[string]any {
 	if d.cwd != "" {
 		raw["cwd"] = d.cwd
 	}
+	if d.model != "" {
+		raw["model"] = d.model
+	}
+	if d.provider != "" {
+		raw["provider"] = d.provider
+	}
+	if d.parentID != "" {
+		raw["parent"] = d.parentID
+	}
 	return raw
 }
 
@@ -131,6 +147,7 @@ func (d Session) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
 type Activity struct {
 	id, kind, summary, detail, at, sessionID, partOf string
 	mentions, produced, relatedTo                    []string
+	outcome                                          string
 }
 
 func (d Activity) ID() string          { return d.id }
@@ -144,12 +161,14 @@ func (d Activity) PartOf() string      { return d.partOf }
 func (d Activity) Mentions() []string  { return d.mentions }
 func (d Activity) Produced() []string  { return d.produced }
 func (d Activity) RelatedTo() []string { return d.relatedTo }
+func (d Activity) Outcome() string     { return d.outcome }
 
 func parseActivity(raw map[string]any) Activity {
 	return Activity{id: str(raw, "@id"), kind: str(raw, "kind"), summary: str(raw, "summary"),
 		detail: str(raw, "detail"), at: str(raw, "at"), sessionID: str(raw, "session"),
 		partOf: str(raw, "part_of"), mentions: idList(raw, "mentions"),
-		produced: idList(raw, "produced"), relatedTo: idList(raw, "related_to")}
+		produced: idList(raw, "produced"), relatedTo: idList(raw, "related_to"),
+		outcome: str(raw, "outcome")}
 }
 
 func (d Activity) Raw() map[string]any {
@@ -163,6 +182,9 @@ func (d Activity) Raw() map[string]any {
 	}
 	if d.relatedTo != nil {
 		raw["related_to"] = d.relatedTo
+	}
+	if d.outcome != "" {
+		raw["outcome"] = d.outcome
 	}
 	return raw
 }
@@ -237,6 +259,7 @@ func (d Knowledge) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) 
 
 type Artifact struct {
 	id, path, kind, at, repositoryID string
+	commit                           string
 }
 
 func (d Artifact) ID() string           { return d.id }
@@ -245,10 +268,11 @@ func (d Artifact) Path() string         { return d.path }
 func (d Artifact) Kind() string         { return d.kind }
 func (d Artifact) At() string           { return d.at }
 func (d Artifact) RepositoryID() string { return d.repositoryID }
+func (d Artifact) Commit() string       { return d.commit }
 
 func parseArtifact(raw map[string]any) Artifact {
 	return Artifact{id: str(raw, "@id"), path: str(raw, "path"), kind: str(raw, "kind"),
-		at: str(raw, "at"), repositoryID: str(raw, "repository")}
+		at: str(raw, "at"), repositoryID: str(raw, "repository"), commit: str(raw, "commit")}
 }
 
 func (d Artifact) Raw() map[string]any {
@@ -261,6 +285,9 @@ func (d Artifact) Raw() map[string]any {
 	}
 	if d.repositoryID != "" {
 		raw["repository"] = d.repositoryID
+	}
+	if d.commit != "" {
+		raw["commit"] = d.commit
 	}
 	return raw
 }

@@ -12,6 +12,10 @@ import (
 // deterministic error messages).
 var activityKinds = []string{"decide", "document", "fix", "implement", "investigate", "verify"}
 
+// activityOutcomes is the fixed Activity outcome vocabulary (alphabetical
+// for deterministic error messages).
+var activityOutcomes = []string{"blocked", "failed", "ok"}
+
 // CmdLog records one Activity in the current (or --session) session.
 func CmdLog(args []string) error {
 	fs := flag.NewFlagSet("log", flag.ExitOnError)
@@ -25,6 +29,8 @@ func CmdLog(args []string) error {
 	partOf := fs.String("part-of", "", "parent Activity id")
 	sessionID := fs.String("session", "", "override session id (default: state file)")
 	repo := fs.String("repo", "", "repository slug — attaches Artifact.repository to every artifact of this entry")
+	outcome := fs.String("outcome", "", "ok|failed|blocked (structured result of this activity)")
+	commit := fs.String("commit", "", "commit hash — pins the repo state as one artifact {path: hash, commit: hash}")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -34,12 +40,26 @@ func CmdLog(args []string) error {
 	if !slices.Contains(activityKinds, *kind) {
 		return fmt.Errorf("unknown kind %q (allowed: %s)", *kind, strings.Join(activityKinds, ", "))
 	}
-	// PINNED DECISION (Task 18e): --repo without --artifacts is an ERROR, not
-	// a silent no-op — the repository edge attaches to the entry's artifacts,
-	// so there would be nothing to attach and user intent would be dropped.
-	// Checked before any write so no partial state is recorded.
-	if *repo != "" && *artifacts == "" {
-		return errors.New("--repo requires --artifacts (the repository edge attaches to the entry's artifacts)")
+	// --outcome: CLI whitelist, fail-before-DB (the --kind pattern);
+	// absent = unset (the optional schema field stays absent).
+	if *outcome != "" && !slices.Contains(activityOutcomes, *outcome) {
+		return fmt.Errorf("unknown outcome %q (allowed: %s)", *outcome, strings.Join(activityOutcomes, ", "))
+	}
+	// PINNED DECISION (Task 18e, RECONCILED in 18f): --repo requires
+	// --artifacts OR --commit — the repository edge attaches to the entry's
+	// artifacts (file paths via --artifacts, the commit artifact via
+	// --commit); with neither there would be nothing to attach and user
+	// intent would be dropped. Checked before any write so no partial
+	// state is recorded.
+	if *repo != "" && *artifacts == "" && *commit == "" {
+		return errors.New("--repo requires --artifacts or --commit (the repository edge attaches to the entry's artifacts)")
+	}
+	// PINNED DECISION (Task 18f): --commit together with --artifacts is a
+	// usage error — --commit pins exactly ONE commit artifact (path = hash);
+	// file paths belong to --artifacts. Checked before any write so no
+	// partial state is recorded.
+	if *commit != "" && *artifacts != "" {
+		return errors.New("--commit cannot be combined with --artifacts (log file paths with --artifacts, a repo state with --commit)")
 	}
 
 	st, found, err := ReadState()
@@ -76,6 +96,24 @@ func CmdLog(args []string) error {
 		}
 	}
 	var artifactIDs []string
+	// --commit (Task 18f): pin the repo state as exactly ONE artifact
+	// {path: hash, commit: hash}, with the repository edge when --repo is
+	// given. Mutually exclusive with --artifacts (checked above).
+	if *commit != "" {
+		id, err := EnsureArtifact(c, *commit, *artifactsKind)
+		if err != nil {
+			return err
+		}
+		if err := attachArtifactCommit(c, id, *commit, agent); err != nil {
+			return err
+		}
+		if repoID != "" {
+			if err := attachArtifactRepository(c, id, repoID, agent); err != nil {
+				return err
+			}
+		}
+		artifactIDs = append(artifactIDs, id)
+	}
 	for _, p := range splitCSV(*artifacts) {
 		id, err := EnsureArtifact(c, p, *artifactsKind)
 		if err != nil {
@@ -88,9 +126,12 @@ func CmdLog(args []string) error {
 		}
 		artifactIDs = append(artifactIDs, id)
 	}
-	// "produced" is a required Set: it must serialize as [] (never null)
-	// even when --artifacts is unset. mentions/about come from
-	// EnsureConcepts, which already returns a non-nil empty slice.
+	// "produced" is emitted as [] (never null) even when --artifacts and
+	// --commit are unset. rc3 settles Set properties as optional-on-insert —
+	// an absent Set would be a legal insert — but the CLI always emits the
+	// explicit empty array: explicit beats absent, so CLI writes and
+	// hand-crafted writes agree on one document shape. mentions/about come
+	// from EnsureConcepts, which already returns a non-nil empty slice.
 	if artifactIDs == nil {
 		artifactIDs = []string{}
 	}
@@ -106,8 +147,8 @@ func CmdLog(args []string) error {
 		"summary":  *summary,
 		"at":       nowUTC(),
 		"session":  sid,
-		"mentions": mentionIDs,  // required Set: empty array is legal
-		"produced": artifactIDs, // required Set: empty array is legal
+		"mentions": mentionIDs,  // Set: emitted explicitly (rc3: optional-on-insert; [] beats absent)
+		"produced": artifactIDs, // Set: emitted explicitly (rc3: optional-on-insert; [] beats absent)
 	}
 	if detailStr != "" {
 		doc["detail"] = detailStr
@@ -117,6 +158,9 @@ func CmdLog(args []string) error {
 	}
 	if rel := splitCSV(*relatedTo); len(rel) > 0 {
 		doc["related_to"] = rel
+	}
+	if *outcome != "" {
+		doc["outcome"] = *outcome
 	}
 
 	ids, err := c.Post([]map[string]any{doc}, agent, fmt.Sprintf("%s: %s", *kind, *summary), false)
@@ -134,6 +178,26 @@ func CmdLog(args []string) error {
 	}
 	fmt.Println(ids[0])
 	return nil
+}
+
+// attachArtifactCommit pins Artifact.commit on an existing artifact via
+// read-modify-write (PUT replaces wholesale, so the full fetched document is
+// re-sent with the pinned hash). Idempotent: an artifact already carrying
+// the same commit is left untouched (no commit). Task 18f: --commit creates
+// the artifact as {path: hash} and pins commit = hash in one logical step.
+func attachArtifactCommit(c *Client, artifactID, commit, author string) error {
+	doc, found, err := c.GetOne(artifactID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("artifact %s not found in db", artifactID)
+	}
+	if str(doc, "commit") == commit {
+		return nil
+	}
+	doc["commit"] = commit
+	return c.Replace(doc, author, "pin artifact commit "+commit)
 }
 
 // attachArtifactRepository sets Artifact.repository on an existing artifact

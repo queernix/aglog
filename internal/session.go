@@ -4,7 +4,15 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"strings"
 )
+
+// errSessionNotFound reports a missing (or non-Session) id; wraps ErrNotFound
+// so callers map it to not-found via errors.Is, not message matching (the
+// standard not-found error shape, mirroring errProjectNotFound).
+func errSessionNotFound(id string) error {
+	return sentinelErrorf(ErrNotFound, "session %s not found", id)
+}
 
 // CmdSession dispatches `aglog session start|end`.
 func CmdSession(args []string) error {
@@ -30,6 +38,9 @@ func sessionStart(args []string) error {
 	repo := fs.String("repo", "", "repository slug — ensures a Repository node and links Session.repository")
 	repoRemote := fs.String("repo-remote", "", "repository clone URL (sets/updates Repository.remote)")
 	repoPath := fs.String("repo-path", "", "repository local path (sets/updates Repository.path)")
+	model := fs.String("model", "", "model name running this session (telemetry)")
+	provider := fs.String("provider", "", "provider name serving the model (telemetry)")
+	parentSession := fs.String("parent-session", "", "id of the session that delegated this one (bare or Session/-prefixed)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -55,6 +66,25 @@ func sessionStart(args []string) error {
 			return err
 		}
 	}
+	// --parent-session (Task 18f): delegation topology. Bare or
+	// Session/-prefixed id of an EXISTING session — existence-checked so a
+	// typo can never mint a dangling edge; not-found is the standard
+	// not-found error shape and no session is created.
+	var parentID string
+	if *parentSession != "" {
+		pid := *parentSession
+		if !strings.HasPrefix(pid, "Session/") {
+			pid = "Session/" + pid
+		}
+		pdoc, found, err := c.GetOne(pid)
+		if err != nil {
+			return err
+		}
+		if !found || typeOf(pdoc) != "Session" {
+			return errSessionNotFound(pid)
+		}
+		parentID = pid
+	}
 
 	doc := map[string]any{
 		"@type":      "Session",
@@ -68,6 +98,15 @@ func sessionStart(args []string) error {
 	}
 	if repoID != "" {
 		doc["repository"] = repoID
+	}
+	if *model != "" {
+		doc["model"] = *model
+	}
+	if *provider != "" {
+		doc["provider"] = *provider
+	}
+	if parentID != "" {
+		doc["parent"] = parentID
 	}
 	ids, err := c.Post([]map[string]any{doc}, *agent, "session start: "+*project, false)
 	if err != nil {
