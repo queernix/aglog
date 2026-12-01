@@ -28,6 +28,7 @@
       "mentions": [
         "Concept/sacct"
       ],
+      "outcome": "ok",
       "produced": [],
       "session": "Session/s1",
       "summary": "fixed parser regex"
@@ -38,6 +39,7 @@
       "at": "2026-11-29T11:00:00Z",
       "kind": "implement",
       "mentions": [],
+      "outcome": "ok",
       "part_of": "Activity/a1",
       "produced": [
         "Artifact/report-csv"

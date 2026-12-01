@@ -34,6 +34,7 @@ const (
 	KindOrphanConcept            = "orphan_concept"
 	KindKnowledgeWithoutConcepts = "knowledge_without_concepts"
 	KindActivityWithoutMentions  = "activity_without_mentions"
+	KindActivityWithoutOutcome   = "activity_without_outcome"
 	KindStaleProject             = "stale_project"
 )
 
@@ -77,7 +78,7 @@ func FetchReviewDocs(c *Client) (projects []Project, sessions []Session, activit
 // lexical string).
 const (
 	ReviewQueryName    = "review-findings"
-	ReviewQueryVersion = 1
+	ReviewQueryVersion = 2
 	ReviewQueryCutoff  = "Cutoff"
 )
 
@@ -108,6 +109,18 @@ func activityWithoutMentionsQuery() map[string]any {
 		woqlTriple(woqlNodeVar("A"), woqlNodeConst("rdf:type"), woqlNodeConst("@schema:Activity")),
 		woqlTriple(woqlNodeVar("A"), woqlNodeConst("summary"), woqlValueVar("Summary")),
 		woqlNot(woqlTriple(woqlNodeVar("A"), woqlNodeConst("mentions"), woqlNodeVar("X"))),
+	)
+}
+
+// activityWithoutOutcomeQuery: an Activity with no outcome value at all
+// (Task 18f, v2 4th per-finding-kind query — same shape and bindings
+// convention as the mentions query: Not(Triple A outcome _) over the data
+// property, bindings A + Summary).
+func activityWithoutOutcomeQuery() map[string]any {
+	return woqlAnd(
+		woqlTriple(woqlNodeVar("A"), woqlNodeConst("rdf:type"), woqlNodeConst("@schema:Activity")),
+		woqlTriple(woqlNodeVar("A"), woqlNodeConst("summary"), woqlValueVar("Summary")),
+		woqlNot(woqlTriple(woqlNodeVar("A"), woqlNodeConst("outcome"), woqlValueVar("X"))),
 	)
 }
 
@@ -146,6 +159,7 @@ func ReviewQueryAST() map[string]any {
 		KindOrphanConcept:            orphanConceptQuery(),
 		KindKnowledgeWithoutConcepts: knowledgeWithoutConceptsQuery(),
 		KindActivityWithoutMentions:  activityWithoutMentionsQuery(),
+		KindActivityWithoutOutcome:   activityWithoutOutcomeQuery(),
 		KindStaleProject:             staleProjectQuery(),
 	}
 }
@@ -178,8 +192,9 @@ func reviewQueryFor(kind string, cutoff time.Time) map[string]any {
 
 // FindingsViaWoql is the production findings-as-data producer: it executes
 // the reference queries against the live database. Rows are ordered by kind
-// (orphan, knowledge, activity, stale) and, within a kind, by subject —
-// deterministic regardless of WOQL's solution order.
+// (orphan, knowledge, activity mentions, activity outcome, stale) and,
+// within a kind, by subject — deterministic regardless of WOQL's solution
+// order.
 func FindingsViaWoql(c *Client, now time.Time, days int) ([]FindingData, error) {
 	cutoff := now.AddDate(0, 0, -days)
 	specs := []struct {
@@ -190,6 +205,7 @@ func FindingsViaWoql(c *Client, now time.Time, days int) ([]FindingData, error) 
 		{KindOrphanConcept, "C", "Label"},
 		{KindKnowledgeWithoutConcepts, "K", "Statement"},
 		{KindActivityWithoutMentions, "A", "Summary"},
+		{KindActivityWithoutOutcome, "A", "Summary"},
 		{KindStaleProject, "P", "Name"},
 	}
 	var rows []FindingData
@@ -244,6 +260,11 @@ func FindingsFromDocs(projects []Project, sessions []Session, activities []Activ
 	for _, a := range activities {
 		if len(a.Mentions()) == 0 {
 			data = append(data, FindingData{Kind: KindActivityWithoutMentions, Subject: a.ID(), Label: a.Summary()})
+		}
+	}
+	for _, a := range activities {
+		if a.Outcome() == "" {
+			data = append(data, FindingData{Kind: KindActivityWithoutOutcome, Subject: a.ID(), Label: a.Summary()})
 		}
 	}
 	cutoff := now.AddDate(0, 0, -days)
@@ -320,6 +341,12 @@ func RenderReviewFindings(data []FindingData, projects []Project, sessions []Ses
 				Hint:               "Backfill mentions",
 				SuggestedPredicate: sptr("mentions"),
 				Severity:           "info",
+			})
+		case KindActivityWithoutOutcome:
+			rf.Findings = append(rf.Findings, Finding{
+				Kind: d.Kind, Subject: d.Subject, Label: truncate(d.Label, 60),
+				Hint:     "Add --outcome ok|failed|blocked to the log entry",
+				Severity: "info",
 			})
 		case KindStaleProject:
 			rf.Findings = append(rf.Findings, Finding{

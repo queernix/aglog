@@ -25,10 +25,14 @@ func setupCmdDB(t *testing.T) {
 	// real default DB, so deleting with it would destroy admin/agentlog.
 	c = NewClient(LoadConfig())
 	_ = c.DeleteDB()
+	// Register the cleanup drop BEFORE CmdInit: if CmdInit fails and the
+	// test aborts, the throwaway DB must still be dropped — a cleanup
+	// registered after CmdInit leaked the DB on every such failure
+	// (21 leaked DBs were found in practice).
+	t.Cleanup(func() { _ = c.DeleteDB() })
 	if err := CmdInit(nil); err != nil {
 		t.Fatalf("CmdInit: %v", err)
 	}
-	t.Cleanup(func() { _ = c.DeleteDB() })
 	chdirTemp(t)
 }
 

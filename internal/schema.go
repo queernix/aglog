@@ -53,7 +53,13 @@ func SchemaDocs() []map[string]any {
 			"started_at": opt("xsd:dateTime"),
 			"ended_at":   opt("xsd:dateTime"),
 			"summary":    opt("xsd:string"),
-			"cwd":        opt("xsd:string")},
+			"cwd":        opt("xsd:string"),
+			// Research telemetry (Task 18f): which model/provider ran the
+			// session, and which session delegated to it (bare or prefixed
+			// id of an EXISTING session — existence-checked at the CLI).
+			"model":    opt("xsd:string"),
+			"provider": opt("xsd:string"),
+			"parent":   opt("Session")},
 
 		{"@type": "Class", "@id": "Activity", "@key": key,
 			"kind":       "xsd:string",
@@ -65,6 +71,9 @@ func SchemaDocs() []map[string]any {
 			"mentions":   set("Concept"),
 			"produced":   set("Artifact"),
 			"related_to": set("Activity"),
+			// Structured outcome (Task 18f): ok|failed|blocked — the
+			// queryable success/failure record (CLI-whitelisted).
+			"outcome": opt("xsd:string"),
 			"@metadata": embedding(
 				"query($id: ID){ Activity(id: $id) { summary detail } }",
 				"{{summary}}. {{detail}}")},
@@ -88,7 +97,10 @@ func SchemaDocs() []map[string]any {
 			"path":       "xsd:string",
 			"kind":       opt("xsd:string"),
 			"at":         "xsd:dateTime",
-			"repository": opt("Repository")},
+			"repository": opt("Repository"),
+			// Commit pinning (Task 18f): the repo state this artifact
+			// captures (path = hash, commit = hash for commit artifacts).
+			"commit": opt("xsd:string")},
 
 		// Repository is the first-class repository node (plan Task 18e): the
 		// canonical slug name is the join key (Lexical), so repo@hash string

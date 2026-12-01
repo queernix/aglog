@@ -30,6 +30,7 @@ func BuildReviewReport(projects []Project, sessions []Session, activities []Acti
 		{"orphan_concept", "Orphan concepts"},
 		{"knowledge_without_concepts", "Knowledge without concepts"},
 		{"activity_without_mentions", "Activities without mentions"},
+		{"activity_without_outcome", "Activities without outcomes"},
 		{"stale_project", "Stale projects"},
 	}
 	for _, sec := range sections {
@@ -47,6 +48,10 @@ func BuildReviewReport(projects []Project, sessions []Session, activities []Acti
 				fmt.Fprintf(&b, "- %s: %q\n  → aglog link %s about Concept/<label>\n", f.Subject, f.Label, f.Subject)
 			case "activity_without_mentions":
 				fmt.Fprintf(&b, "- %s: %q\n  → aglog link %s mentions Concept/<label>\n", f.Subject, f.Label, f.Subject)
+			case "activity_without_outcome":
+				// no link predicate fixes a missing outcome — the hint
+				// points at the flag that records it
+				fmt.Fprintf(&b, "- %s: %q\n  → re-log with --outcome ok|failed|blocked (prose in the summary is unqueryable)\n", f.Subject, f.Label)
 			case "stale_project":
 				fmt.Fprintf(&b, "- %s (%s) — %s\n", f.Label, f.Subject, f.Hint)
 			}

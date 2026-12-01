@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"encoding/json"
 	"reflect"
 	"sort"
 	"strings"
@@ -10,7 +11,8 @@ import (
 
 // seedReviewDocs builds the shared seed: one stale project (only an old
 // session), one used concept, one orphan concept, one knowledge without
-// concepts, one activity without mentions.
+// concepts, one activity without mentions AND without outcome, one activity
+// with both (the clean negative).
 func seedReviewDocs() (projects []Project, sessions []Session, activities []Activity,
 	knowledge []Knowledge, concepts []Concept) {
 	projects = []Project{parseProject(map[string]any{"@id": "Project/stale", "name": "stale"})}
@@ -20,7 +22,7 @@ func seedReviewDocs() (projects []Project, sessions []Session, activities []Acti
 	}
 	activities = []Activity{
 		parseActivity(map[string]any{"@id": "Activity/a1", "kind": "fix", "summary": "s",
-			"at": "2026-11-29T10:00:00Z", "mentions": []any{"Concept/used"}}),
+			"at": "2026-11-29T10:00:00Z", "mentions": []any{"Concept/used"}, "outcome": "ok"}),
 		parseActivity(map[string]any{"@id": "Activity/a2", "kind": "fix", "summary": "lonely act",
 			"at": "2026-11-29T10:00:00Z", "mentions": []any{}}),
 	}
@@ -53,6 +55,18 @@ func TestReviewFromDocs(t *testing.T) {
 	if len(byKind[KindKnowledgeWithoutConcepts]) != 1 || byKind[KindKnowledgeWithoutConcepts][0].Subject != "Knowledge/k1" {
 		t.Fatalf("knowledge: %+v", rf.Findings)
 	}
+	if len(byKind[KindActivityWithoutMentions]) != 1 || byKind[KindActivityWithoutMentions][0].Subject != "Activity/a2" {
+		t.Fatalf("mentions: %+v", rf.Findings)
+	}
+	if len(byKind[KindActivityWithoutOutcome]) != 1 || byKind[KindActivityWithoutOutcome][0].Subject != "Activity/a2" {
+		t.Fatalf("outcome: %+v", rf.Findings)
+	}
+	// a1 (mentions + outcome ok) must stay clean — no finding either way
+	for _, f := range rf.Findings {
+		if f.Subject == "Activity/a1" {
+			t.Fatalf("clean activity must carry no finding: %+v", f)
+		}
+	}
 	if len(byKind[KindStaleProject]) != 1 || byKind[KindStaleProject][0].Subject != "Project/stale" {
 		t.Fatalf("stale: %+v", rf.Findings)
 	}
@@ -72,8 +86,9 @@ func TestReviewFromDocs(t *testing.T) {
 }
 
 // TestFindingsFromDocs pins the in-memory producer rows: exactly one row per
-// decision, kind/subject order (orphans → knowledge → activities → stale)
-// and RAW labels (truncation belongs to the renderer, not the producer).
+// decision, kind/subject order (orphans → knowledge → activity mentions →
+// activity outcome → stale) and RAW labels (truncation belongs to the
+// renderer, not the producer).
 func TestFindingsFromDocs(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	projects, sessions, activities, knowledge, concepts := seedReviewDocs()
@@ -83,6 +98,7 @@ func TestFindingsFromDocs(t *testing.T) {
 		{Kind: KindOrphanConcept, Subject: "Concept/orphan", Label: "orphan"},
 		{Kind: KindKnowledgeWithoutConcepts, Subject: "Knowledge/k1", Label: "lonely lesson"},
 		{Kind: KindActivityWithoutMentions, Subject: "Activity/a2", Label: "lonely act"},
+		{Kind: KindActivityWithoutOutcome, Subject: "Activity/a2", Label: "lonely act"},
 		{Kind: KindStaleProject, Subject: "Project/stale", Label: "stale"},
 	}
 	if !reflect.DeepEqual(data, want) {
@@ -103,10 +119,11 @@ func TestRenderReviewFindings(t *testing.T) {
 		{Kind: KindOrphanConcept, Subject: "Concept/orphan", Label: "orphan"},
 		{Kind: KindKnowledgeWithoutConcepts, Subject: "Knowledge/k1", Label: long},
 		{Kind: KindActivityWithoutMentions, Subject: "Activity/a1", Label: long},
+		{Kind: KindActivityWithoutOutcome, Subject: "Activity/a2", Label: long},
 		{Kind: KindStaleProject, Subject: "Project/stale", Label: "stale"},
 	}
 	rf := RenderReviewFindings(data, projects, sessions, activities, knowledge, concepts, now, 30)
-	if len(rf.Findings) != 4 {
+	if len(rf.Findings) != 5 {
 		t.Fatalf("renderer must map 1:1: %+v", rf.Findings)
 	}
 
@@ -133,7 +150,13 @@ func TestRenderReviewFindings(t *testing.T) {
 		f.SuggestedObject != nil || f.Severity != "info" {
 		t.Fatalf("activity mapping: %+v", f)
 	}
-	f = rf.Findings[3] // stale: hint carries the window, no suggestion
+	f = rf.Findings[3] // activity-without-outcome: mentions none, hint carries --outcome
+	if f.Kind != KindActivityWithoutOutcome || f.Label != wantLabel ||
+		f.Hint != "Add --outcome ok|failed|blocked to the log entry" ||
+		f.SuggestedPredicate != nil || f.SuggestedObject != nil || f.Severity != "info" {
+		t.Fatalf("outcome mapping: %+v", f)
+	}
+	f = rf.Findings[4] // stale: hint carries the window, no suggestion
 	if f.Kind != KindStaleProject || f.Subject != "Project/stale" || f.Label != "stale" ||
 		f.Hint != "No session in the last 30 days" ||
 		f.SuggestedPredicate != nil || f.SuggestedObject != nil || f.Severity != "info" {
@@ -160,10 +183,19 @@ func TestBuildReviewReport(t *testing.T) {
 		"Knowledge/k1",
 		"Project/stale", // stale: last session 2026-08-01
 		"aglog link Activity/<id> mentions Concept/orphan",
+		// v2: the outcome finding gets its own section, and the line
+		// points at the flag (there is no link predicate for outcome).
+		"Activities without outcomes",
+		"Activity/a2",
+		"--outcome ok|failed|blocked",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("report missing %q:\n%s", want, out)
 		}
+	}
+	// the clean activity (outcome ok) must not appear as a finding subject line
+	if strings.Contains(out, "Activity/a1") {
+		t.Fatalf("clean activity must not be reported:\n%s", out)
 	}
 }
 
@@ -199,7 +231,7 @@ func seedReviewDB(t *testing.T, c *Client) time.Time {
 			"project": "Project/nostart"},
 		{"@type": "Activity", "@id": "Activity/a1", "kind": "fix", "summary": "s",
 			"at": "2026-11-29T10:00:00Z", "session": "Session/new",
-			"mentions": []any{"Concept/used"}, "produced": []any{}},
+			"mentions": []any{"Concept/used"}, "produced": []any{}, "outcome": "ok"},
 		{"@type": "Activity", "@id": "Activity/a2", "kind": "fix", "summary": "lonely act",
 			"at": "2026-11-29T10:00:00Z", "session": "Session/new",
 			"mentions": []any{}, "produced": []any{}},
@@ -217,11 +249,13 @@ func seedReviewDB(t *testing.T, c *Client) time.Time {
 }
 
 // wantReviewRows is the expected findings-as-data for seedReviewDB in the
-// canonical comparison order (kind, then subject): exactly the four
+// canonical comparison order (kind, then subject): exactly the five
 // findings, none of the edge-case false positives (fresh, sessionless,
-// startless projects must stay silent).
+// startless projects must stay silent; a1 has mentions AND an outcome — it
+// must stay clean on both activity checks).
 var wantReviewRows = []FindingData{
 	{Kind: KindActivityWithoutMentions, Subject: "Activity/a2", Label: "lonely act"},
+	{Kind: KindActivityWithoutOutcome, Subject: "Activity/a2", Label: "lonely act"},
 	{Kind: KindKnowledgeWithoutConcepts, Subject: "Knowledge/k1", Label: "lonely lesson"},
 	{Kind: KindOrphanConcept, Subject: "Concept/orphan", Label: "orphan"},
 	{Kind: KindStaleProject, Subject: "Project/stale", Label: "stale"},
@@ -264,10 +298,15 @@ func TestReviewReferenceQuery(t *testing.T) {
 
 // TestReviewQueryASTIsParametric pins the stored shape: only the stale check
 // references the Cutoff variable, and the serialized bundle is stable.
+// v2 (Task 18f): the bundle carries the 4th per-finding-kind query —
+// activity_without_outcome — alongside the parametric stale check.
 func TestReviewQueryASTIsParametric(t *testing.T) {
 	ast := ReviewQueryAST()
-	if len(ast) != 4 {
-		t.Fatalf("expected 4 reference queries, got %d", len(ast))
+	if len(ast) != 5 {
+		t.Fatalf("expected 5 reference queries (4 finding kinds + stale), got %d", len(ast))
+	}
+	if _, ok := ast[KindActivityWithoutOutcome].(map[string]any); !ok {
+		t.Fatalf("v2 ast must carry the activity_without_outcome query: %v", ast)
 	}
 	encoded := ReviewQueryJSON()
 	if !strings.Contains(encoded, `"Cutoff"`) {
@@ -367,5 +406,58 @@ func TestBuildReviewFindingsProduction(t *testing.T) {
 	// the reference query document was pinned as a side effect
 	if _, found, err := c.GetOne("AglogQuery/" + ReviewQueryName); err != nil || !found {
 		t.Fatalf("AglogQuery not pinned: found=%v err=%v", found, err)
+	}
+}
+
+// TestAglogQueryV2UpgradeLive pins the v1→v2 migration path (Task 18f): a
+// database still carrying the v1 pin upgrades to v2 on the next review/init
+// via EnsureAglogQuery's Replace-on-drift — the stored document ends at
+// version 2 with the repo's exact AST (5 kinds incl. activity_without_outcome).
+func TestAglogQueryV2UpgradeLive(t *testing.T) {
+	c := testClient(t)
+	if err := c.CreateDB("aglog test", "throwaway"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ApplySchema(SchemaDocs()); err != nil {
+		t.Fatal(err)
+	}
+	// the stored v1 pin (the pre-18f bundle: 4 kinds, version 1)
+	v1AST := map[string]any{
+		KindOrphanConcept:            orphanConceptQuery(),
+		KindKnowledgeWithoutConcepts: knowledgeWithoutConceptsQuery(),
+		KindActivityWithoutMentions:  activityWithoutMentionsQuery(),
+		KindStaleProject:             staleProjectQuery(),
+	}
+	v1JSON, err := json.Marshal(v1AST)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureAglogQuery(c, ReviewQueryName, 1, string(v1JSON)); err != nil {
+		t.Fatal(err)
+	}
+	if ReviewQueryVersion != 2 {
+		t.Fatalf("repo must pin v2, got %d", ReviewQueryVersion)
+	}
+	// next init/review upgrades the stored doc (Replace-on-drift)
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	if _, err := BuildReviewFindings(c, now, 30); err != nil {
+		t.Fatal(err)
+	}
+	doc, found, err := c.GetOne("AglogQuery/" + ReviewQueryName)
+	if err != nil || !found {
+		t.Fatalf("query doc missing: %v %v", found, err)
+	}
+	if v, _ := doc["version"].(float64); int(v) != 2 {
+		t.Fatalf("stored version must upgrade 1→2, got %v", doc["version"])
+	}
+	if str(doc, "ast") != ReviewQueryJSON() {
+		t.Fatal("stored ast must equal the repo v2 ReviewQueryJSON()")
+	}
+	var ast map[string]any
+	if err := json.Unmarshal([]byte(str(doc, "ast")), &ast); err != nil {
+		t.Fatalf("stored ast not JSON: %v", err)
+	}
+	if len(ast) != 5 || ast[KindActivityWithoutOutcome] == nil {
+		t.Fatalf("v2 ast must carry 5 finding kinds incl. activity_without_outcome: %v", ast)
 	}
 }

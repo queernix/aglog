@@ -201,8 +201,10 @@ func TestSessionStartRepo(t *testing.T) {
 }
 
 // TestLogRepo pins `aglog log --repo <slug>`: Artifact.repository attaches to
-// EVERY artifact of that entry; --repo WITHOUT --artifacts is an ERROR (the
-// repo edge attaches to artifacts, so the flag would silently do nothing);
+// EVERY artifact of that entry; --repo WITHOUT --artifacts AND WITHOUT
+// --commit is an ERROR (the repo edge attaches to the entry's artifacts —
+// file paths via --artifacts or the commit artifact via --commit — so with
+// neither there would be nothing to attach and user intent would be dropped);
 // logging without --repo leaves artifact docs untouched.
 func TestLogRepo(t *testing.T) {
 	setupCmdDB(t)
@@ -231,14 +233,16 @@ func TestLogRepo(t *testing.T) {
 		t.Fatalf("log --repo must not invent remote/path (empty args leave them unset): %v", repo)
 	}
 
-	// --repo without --artifacts: pinned decision = ERROR, and nothing recorded
+	// --repo without --artifacts and without --commit: pinned decision =
+	// ERROR (the repository edge attaches to the entry's artifacts, so
+	// --repo now requires --artifacts OR --commit), and nothing recorded.
 	before, err := c.Activities()
 	if err != nil {
 		t.Fatal(err)
 	}
 	err = CmdLog([]string{"--kind", "verify", "--summary", "no artifacts though", "--repo", "aglog"})
-	if err == nil || !strings.Contains(err.Error(), "--artifacts") {
-		t.Fatalf("--repo without --artifacts must error pointing at --artifacts, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "--artifacts") || !strings.Contains(err.Error(), "--commit") {
+		t.Fatalf("--repo without --artifacts/--commit must error naming both, got: %v", err)
 	}
 	after, err := c.Activities()
 	if err != nil {
