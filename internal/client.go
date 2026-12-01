@@ -537,8 +537,16 @@ const (
 )
 
 // SearchHit is one ranked /api/search result: the document id (percent-
-// decoded on return) and the best-matching chunk's distance (0 = identical,
-// 0.5 unrelated, 1 opposite).
+// decoded on return) and the hit's distance. Distance semantics are
+// mode-dependent — there is no fixed cosine scale here (an earlier "0 =
+// identical, 0.5 unrelated, 1 opposite" comment did not match observed
+// rc3 behavior). Hybrid hits carry an RRF-combination distance (observed:
+// 0.0 for the hit ranked first by both fts and vector, ~0.50–0.52 for
+// vector-only hits; the raw per-mode distances ride in nested "vector"/
+// "fts" fields this struct does not parse), and fts hits a match-score-
+// derived distance (observed 0.28 for a partial-phrase match). Values are
+// comparable only within one mode's result set; aglog's only consumer uses
+// them as ContextReport's search-path ranking tiebreak.
 type SearchHit struct {
 	ID       string  `json:"id"`
 	Distance float64 `json:"distance"`

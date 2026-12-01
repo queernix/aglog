@@ -252,7 +252,12 @@ func (d Artifact) Raw() map[string]any {
 func (d Artifact) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
 
 // activitiesAfter keeps activities whose At() is missing or >= cutoff
-// (RFC 3339 strings compare lexically).
+// (RFC 3339 strings compare lexically). No production path calls it: the
+// graph/workstream days filter is pushed down to WOQL (woqlAtAfter, Gte on
+// the typed xsd:dateTime). It is retained for tests — model_test pins its
+// semantics and perfsmoke's oldFetchGraph (the pre-migration strategy
+// reimplemented for before/after timing) filters with it — and as the
+// client-side reference the WOQL pushdown must match.
 func activitiesAfter(in []Activity, cutoff string) []Activity {
 	out := []Activity{}
 	for _, a := range in {
@@ -264,6 +269,8 @@ func activitiesAfter(in []Activity, cutoff string) []Activity {
 }
 
 // knowledgeAfter keeps knowledge items whose At() is missing or >= cutoff.
+// Test-only, like activitiesAfter: production day-windowing is the WOQL
+// woqlAtAfter pushdown; these remain as the pinned reference semantics.
 func knowledgeAfter(in []Knowledge, cutoff string) []Knowledge {
 	out := []Knowledge{}
 	for _, k := range in {
