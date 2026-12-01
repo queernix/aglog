@@ -30,7 +30,6 @@ services:
       VECTORLINK_MODEL: hf.co/nomic-ai/nomic-embed-text-v2-moe-GGUF:Q8_0
       VECTORLINK_DIM: "768"
     volumes:
-      - terminusdb_storage:/app/terminusdb/storage
-
-volumes:
-  terminusdb_storage:
+      # durable host bind — podman machine mounts /Volumes/Development via
+      # virtiofs; data survives container AND machine recreation
+      - /Volumes/Development/hermes-rw/aglog-data/terminusdb:/app/terminusdb/storage
