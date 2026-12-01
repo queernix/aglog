@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"aglog/internal"
+	"github.com/queernix/aglog/internal"
 )
 
 const usageText = `aglog — agent activity knowledge graph (TerminusDB)
