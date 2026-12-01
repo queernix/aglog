@@ -107,18 +107,62 @@ func CmdContext(args []string) error {
 	terms := strings.Fields(strings.ToLower(rest[0]))
 
 	c := NewClient(LoadConfig())
-	knowledge, err := c.KnowledgeDocs()
-	if err != nil {
-		return err
-	}
-	activities, err := c.Activities()
-	if err != nil {
-		return err
-	}
-	concepts, err := c.Concepts()
+	knowledge, activities, concepts, err := contextDocs(c, rest[0], *count)
 	if err != nil {
 		return err
 	}
 	fmt.Print(ContextReport(knowledge, activities, concepts, terms, *count))
 	return nil
+}
+
+// contextDocs gathers ContextReport's inputs: every Concept (labels render
+// alongside knowledge) plus the Knowledge/Activity candidates for the query.
+// Candidates come from /api/search (hybrid) when it is available; any search
+// error falls back to the full List — the pre-search behavior, unchanged.
+// The rendered report shape is identical on both paths: ContextReport still
+// scores and ranks the candidates client-side.
+func contextDocs(c *Client, q string, limit int) ([]Knowledge, []Activity, []Concept, error) {
+	concepts, err := c.Concepts()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	knowledge, activities, serr := searchDocs(c, q, limit)
+	if serr == nil {
+		return knowledge, activities, concepts, nil
+	}
+	if knowledge, err = c.KnowledgeDocs(); err != nil {
+		return nil, nil, nil, err
+	}
+	if activities, err = c.Activities(); err != nil {
+		return nil, nil, nil, err
+	}
+	return knowledge, activities, concepts, nil
+}
+
+// searchDocs fetches the query's top search hits and loads their documents.
+// The hit window is 2×limit: ContextReport caps each section at limit and
+// re-ranks by term score, so a 2× window feeds both sections.
+func searchDocs(c *Client, q string, limit int) ([]Knowledge, []Activity, error) {
+	hits, err := c.Search(q, SearchHybrid, []string{"Knowledge", "Activity"}, 2*limit)
+	if err != nil {
+		return nil, nil, err
+	}
+	var ks []Knowledge
+	var as []Activity
+	for _, h := range hits {
+		raw, found, err := c.GetOne(h.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !found {
+			continue // deleted between search and fetch
+		}
+		switch typeOf(raw) {
+		case "Knowledge":
+			ks = append(ks, parseKnowledge(raw))
+		case "Activity":
+			as = append(as, parseActivity(raw))
+		}
+	}
+	return ks, as, nil
 }

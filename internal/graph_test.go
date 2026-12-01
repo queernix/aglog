@@ -66,3 +66,294 @@ func TestBuildGraphDiscoveredInDirection(t *testing.T) {
 	}
 	t.Fatalf("no discovered_in link emitted in %+v", g.Links)
 }
+
+// TestFetchGraphFiltersLive pins FetchGraph's project/days filter semantics
+// against the live server — the migration police for the WOQL pushdown:
+// project scope follows the session→activity→discovered_in chain, days cuts
+// activities+knowledge only, and the node/link sets are exactly these.
+func TestFetchGraphFiltersLive(t *testing.T) {
+	setupCmdDB(t)
+	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Graph One"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdLog([]string{"--kind", "fix", "--summary", "in graph one"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdKnow([]string{"graph one lesson", "--about", "graphone"}); err != nil {
+		t.Fatal(err)
+	}
+	st, _, _ := ReadState()
+	if err := CmdSession([]string{"end"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Graph Two"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdLog([]string{"--kind", "fix", "--summary", "in graph two"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdKnow([]string{"graph two lesson", "--about", "graphtwo"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdSession([]string{"end"}); err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(LoadConfig())
+	// backdated docs (five years old) to make the days window discriminate
+	old := "2020-01-01T00:00:00Z"
+	if _, err := c.Post([]map[string]any{
+		{"@type": "Activity", "@id": "Activity/old", "kind": "fix", "summary": "ancient act",
+			"at": old, "session": st.SessionID, "mentions": []any{}, "produced": []any{}, "related_to": []any{}},
+		{"@type": "Knowledge", "@id": "Knowledge/oldk", "statement": "ancient lesson",
+			"at": old, "discovered_in": "Activity/old", "about": []any{}},
+	}, "tester", "backdate", false); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := func(g GraphJSON) map[string]bool {
+		m := map[string]bool{}
+		for _, n := range g.Nodes {
+			m[n.ID] = true
+		}
+		return m
+	}
+
+	// unfiltered: everything, both projects
+	g, err := FetchGraph(c, GraphOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := ids(g)
+	for _, id := range []string{"Project/graph-one", "Project/graph-two", "Activity/old", "Knowledge/oldk"} {
+		if !all[id] {
+			t.Fatalf("unfiltered graph missing %s: %v", id, all)
+		}
+	}
+
+	// project filter: project-one's chain only; other types all present
+	g, err = FetchGraph(c, GraphOptions{ProjectID: "Project/graph-one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1 := ids(g)
+	if !p1["Project/graph-two"] || !p1["Agent/hermes"] {
+		t.Fatalf("project filter must keep other projects/agents: %v", p1)
+	}
+	// the backdated docs hang off graph one's session, so they stay in
+	// scope; graph two's activity+knowledge must be gone
+	if !p1["Activity/old"] || !p1["Knowledge/oldk"] {
+		t.Fatalf("project filter dropped graph-one chain docs: %v", p1)
+	}
+	oneActs, oneKs := 0, 0
+	for id := range p1 {
+		switch {
+		case strings.HasPrefix(id, "Activity/"):
+			oneActs++
+		case strings.HasPrefix(id, "Knowledge/"):
+			oneKs++
+		}
+	}
+	if oneActs != 2 || oneKs != 2 {
+		t.Fatalf("project graph-one must have 2 activities + 2 knowledge (fresh + backdated), got %d/%d: %v", oneActs, oneKs, p1)
+	}
+
+	// days filter: backdated activity+knowledge drop, everything else stays
+	g, err = FetchGraph(c, GraphOptions{Days: 365})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := ids(g)
+	if fresh["Activity/old"] || fresh["Knowledge/oldk"] {
+		t.Fatalf("days filter must drop backdated docs: %v", fresh)
+	}
+	if !fresh["Project/graph-one"] || !fresh["Agent/hermes"] {
+		t.Fatalf("days filter must keep projects/agents/sessions: %v", fresh)
+	}
+
+	// both filters at once
+	g, err = FetchGraph(c, GraphOptions{ProjectID: "Project/graph-two", Days: 365})
+	if err != nil {
+		t.Fatal(err)
+	}
+	both := ids(g)
+	if both["Activity/old"] || !both["Project/graph-one"] {
+		t.Fatalf("combined filters wrong: %v", both)
+	}
+	twoKs := 0
+	for id := range both {
+		if strings.HasPrefix(id, "Knowledge/") {
+			twoKs++
+		}
+	}
+	if twoKs != 1 {
+		t.Fatalf("project graph-two must have exactly 1 knowledge, got %d: %v", twoKs, both)
+	}
+}
+
+// TestGraphWoqlQueryAST pins the pushed-down filters in the generated WOQL
+// AST: one Or over per-type branches (rdf:type + ReadDocument), project
+// scope as join triples on the session→activity→discovered_in chain, days
+// as a Gte over a typed xsd:dateTime literal.
+func TestGraphWoqlQueryAST(t *testing.T) {
+	// no filters: 7 plain branches
+	q := graphWoqlQuery(GraphOptions{}, "")
+	ors := q["or"].([]map[string]any)
+	if len(ors) != 7 {
+		t.Fatalf("expected 7 type branches, got %d", len(ors))
+	}
+	first := ors[0]["and"].([]map[string]any)
+	if first[0]["@type"] != "Triple" || first[len(first)-1]["@type"] != "ReadDocument" {
+		t.Fatalf("branch must be isa-triple + conds + ReadDocument: %v", first)
+	}
+	class := first[0]["object"].(map[string]any)["node"]
+	if class != "@schema:Agent" {
+		t.Fatalf("first branch must be Agent, got %v", class)
+	}
+
+	// project filter: session branch pins project, activity/knowledge chain through S/A
+	q = graphWoqlQuery(GraphOptions{ProjectID: "Project/p1"}, "")
+	ors = q["or"].([]map[string]any)
+	if len(ors) != 7 {
+		t.Fatalf("expected 7 type branches, got %d", len(ors))
+	}
+	branchConds := func(i int) []map[string]any {
+		return ors[i]["and"].([]map[string]any)
+	}
+	// branch order: Agent(0) Project(1) Session(2) Activity(3) Knowledge(4) Concept(5) Artifact(6)
+	// sessions branch: Triple(D, project, "Project/p1")
+	sess := branchConds(2)
+	proj := sess[1]["object"].(map[string]any)
+	if proj["node"] != "Project/p1" {
+		t.Fatalf("session branch not project-pinned: %v", sess)
+	}
+	// activities branch: session join + project on S
+	acts := branchConds(3)
+	if len(acts) != 4 { // isa, session-join, project-on-S, read
+		t.Fatalf("activity branch conds: %v", acts)
+	}
+	if acts[1]["object"].(map[string]any)["variable"] != "S" {
+		t.Fatalf("activity branch must join via session var S: %v", acts)
+	}
+	if acts[2]["subject"].(map[string]any)["variable"] != "S" ||
+		acts[2]["object"].(map[string]any)["node"] != "Project/p1" {
+		t.Fatalf("activity branch must pin S's project: %v", acts)
+	}
+	// knowledge branch: discovered_in → A, A.session → S, S.project → p1
+	kn := branchConds(4)
+	if len(kn) != 5 {
+		t.Fatalf("knowledge branch conds: %v", kn)
+	}
+	if kn[1]["object"].(map[string]any)["variable"] != "A" ||
+		kn[2]["subject"].(map[string]any)["variable"] != "A" ||
+		kn[3]["object"].(map[string]any)["node"] != "Project/p1" {
+		t.Fatalf("knowledge branch chain wrong: %v", kn)
+	}
+
+	// days filter: Gte with a typed dateTime literal on activity+knowledge branches
+	q = graphWoqlQuery(GraphOptions{}, "2026-11-24T12:00:00Z")
+	ors = q["or"].([]map[string]any)
+	for _, i := range []int{3, 4} {
+		conds := ors[i]["and"].([]map[string]any)
+		gte := conds[1]["and"].([]map[string]any)[1]
+		if gte["@type"] != "Gte" {
+			t.Fatalf("days filter must be Gte: %v", gte)
+		}
+		lit := gte["right"].(map[string]any)["data"].(map[string]any)
+		if lit["@type"] != "xsd:dateTime" || lit["@value"] != "2026-11-24T12:00:00Z" {
+			t.Fatalf("cutoff literal must be typed xsd:dateTime: %v", lit)
+		}
+	}
+	// unfiltered branches must NOT carry a days condition
+	q = graphWoqlQuery(GraphOptions{}, "2026-11-24T12:00:00Z")
+	ors = q["or"].([]map[string]any)
+	for _, i := range []int{0, 1, 2, 5, 6} {
+		if conds := ors[i]["and"].([]map[string]any); len(conds) != 2 {
+			t.Fatalf("branch %d must stay unfiltered: %v", i, conds)
+		}
+	}
+}
+
+// TestWorkstreamWoqlQueryAST pins the workstream traversal AST: 3 branches
+// (sessions of project; activities via session; knowledge via discovered_in
+// + session), days pushed onto activity+knowledge only.
+func TestWorkstreamWoqlQueryAST(t *testing.T) {
+	q := workstreamWoqlQuery("Project/p1", "")
+	ors := q["or"].([]map[string]any)
+	if len(ors) != 3 {
+		t.Fatalf("expected 3 branches, got %d", len(ors))
+	}
+	sess := ors[0]["and"].([]map[string]any)
+	if sess[1]["object"].(map[string]any)["node"] != "Project/p1" {
+		t.Fatalf("session branch not project-pinned: %v", sess)
+	}
+	acts := ors[1]["and"].([]map[string]any)
+	if acts[1]["object"].(map[string]any)["variable"] != "S" ||
+		acts[2]["object"].(map[string]any)["node"] != "Project/p1" {
+		t.Fatalf("activity branch must join session→project: %v", acts)
+	}
+	kn := ors[2]["and"].([]map[string]any)
+	if kn[1]["object"].(map[string]any)["variable"] != "A" ||
+		kn[2]["object"].(map[string]any)["variable"] != "S" ||
+		kn[3]["object"].(map[string]any)["node"] != "Project/p1" {
+		t.Fatalf("knowledge branch chain wrong: %v", kn)
+	}
+	// days: activity+knowledge get the Gte condition, sessions stay unfiltered
+	q = workstreamWoqlQuery("Project/p1", "2026-11-24T12:00:00Z")
+	ors = q["or"].([]map[string]any)
+	if conds := ors[0]["and"].([]map[string]any); len(conds) != 3 {
+		t.Fatalf("session branch must not carry a days filter: %v", conds)
+	}
+	for _, i := range []int{1, 2} {
+		conds := ors[i]["and"].([]map[string]any)
+		gte := conds[len(conds)-2]["and"].([]map[string]any)[1]
+		if gte["@type"] != "Gte" {
+			t.Fatalf("branch %d missing days filter: %v", i, conds)
+		}
+	}
+}
+
+// TestCollectWorkstreamSortsLive pins the documented /timeline sorts
+// (sessions by started_at asc, activities+knowledge by at asc) against the
+// live server, with deliberately out-of-order documents.
+func TestCollectWorkstreamSortsLive(t *testing.T) {
+	setupCmdDB(t)
+	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Sort Pin"}); err != nil {
+		t.Fatal(err)
+	}
+	st, _, _ := ReadState()
+	if err := CmdSession([]string{"end"}); err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(LoadConfig())
+	// insert out of chronological order: late session first, early second
+	if _, err := c.Post([]map[string]any{
+		{"@type": "Session", "@id": "Session/late", "agent": "Agent/hermes",
+			"project": "Project/sort-pin", "started_at": "2026-06-02T09:00:00Z", "summary": "late"},
+		{"@type": "Session", "@id": "Session/early", "agent": "Agent/hermes",
+			"project": "Project/sort-pin", "started_at": "2026-06-01T09:00:00Z", "summary": "early"},
+		{"@type": "Activity", "@id": "Activity/late-act", "kind": "fix", "summary": "late act",
+			"at": "2026-06-02T10:00:00Z", "session": "Session/late", "mentions": []any{}, "produced": []any{}, "related_to": []any{}},
+		{"@type": "Activity", "@id": "Activity/early-act", "kind": "fix", "summary": "early act",
+			"at": "2026-06-01T10:00:00Z", "session": "Session/early", "mentions": []any{}, "produced": []any{}, "related_to": []any{}},
+		{"@type": "Knowledge", "@id": "Knowledge/late-k", "statement": "late lesson",
+			"at": "2026-06-02T11:00:00Z", "discovered_in": "Activity/late-act", "about": []any{}},
+		{"@type": "Knowledge", "@id": "Knowledge/early-k", "statement": "early lesson",
+			"at": "2026-06-01T11:00:00Z", "discovered_in": "Activity/early-act", "about": []any{}},
+	}, "tester", "sort pin", false); err != nil {
+		t.Fatal(err)
+	}
+	d, err := CollectWorkstream(c, "Project/sort-pin", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Sessions) != 3 || d.Sessions[0].ID() != "Session/early" || d.Sessions[1].ID() != "Session/late" {
+		t.Fatalf("sessions not started_at asc: %+v", d.Sessions)
+	}
+	if len(d.Activities) != 2 || d.Activities[0].ID() != "Activity/early-act" {
+		t.Fatalf("activities not at asc: %+v", d.Activities)
+	}
+	if len(d.Knowledge) != 2 || d.Knowledge[0].ID() != "Knowledge/early-k" {
+		t.Fatalf("knowledge not at asc: %+v", d.Knowledge)
+	}
+	_ = st
+}
