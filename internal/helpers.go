@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -83,6 +84,25 @@ func timeNowUTCAddDays(days int) string {
 	return time.Now().UTC().AddDate(0, 0, days).Format(time.RFC3339)
 }
 
+// createRaceDoc recovers a lost Ensure* create race (plan Task 18d): two
+// agents GetOne→Post the same id, both miss, both Post — the loser's Post
+// fails with ErrDuplicateDocument (api:DocumentIdAlreadyExists). This
+// performs the SINGLE re-read that resolves the race: ok=true means the
+// winner's document is now visible and postErr is resolved; ok=false means
+// postErr is not a duplicate (a real error) or the re-read could not see
+// the document — the caller must surface the original error. No retries
+// beyond this one re-read; no sleeps.
+func createRaceDoc(c *Client, id string, postErr error) (map[string]any, bool) {
+	if !errors.Is(postErr, ErrDuplicateDocument) {
+		return nil, false
+	}
+	doc, found, err := c.GetOne(id)
+	if err != nil || !found {
+		return nil, false
+	}
+	return doc, true
+}
+
 // EnsureAgent returns the Agent id, creating the document when absent.
 func EnsureAgent(c *Client, name string) (string, error) {
 	id := "Agent/" + Slugify(name)
@@ -92,7 +112,9 @@ func EnsureAgent(c *Client, name string) (string, error) {
 	}
 	if !found {
 		if _, err := c.Post([]map[string]any{{"@type": "Agent", "@id": id, "name": name}}, "aglog", "ensure agent "+name, false); err != nil {
-			return "", err
+			if _, won := createRaceDoc(c, id, err); !won {
+				return "", err
+			}
 		}
 	}
 	return id, nil
@@ -111,7 +133,9 @@ func EnsureProject(c *Client, name, desc string) (string, error) {
 			doc["description"] = desc
 		}
 		if _, err := c.Post([]map[string]any{doc}, "aglog", "ensure project "+name, false); err != nil {
-			return "", err
+			if _, won := createRaceDoc(c, id, err); !won {
+				return "", err
+			}
 		}
 	}
 	return id, nil
@@ -133,7 +157,9 @@ func EnsureConcept(c *Client, label string) (string, error) {
 	}
 	if !found {
 		if _, err := c.Post([]map[string]any{{"@type": "Concept", "@id": id, "label": label}}, "aglog", "ensure concept "+slug, false); err != nil {
-			return "", err
+			if _, won := createRaceDoc(c, id, err); !won {
+				return "", err
+			}
 		}
 	}
 	return id, nil
@@ -167,7 +193,9 @@ func EnsureArtifact(c *Client, path, kind string) (string, error) {
 			doc["kind"] = kind
 		}
 		if _, err := c.Post([]map[string]any{doc}, "aglog", "ensure artifact "+path, false); err != nil {
-			return "", err
+			if _, won := createRaceDoc(c, id, err); !won {
+				return "", err
+			}
 		}
 	}
 	return id, nil
@@ -193,6 +221,17 @@ func EnsureAglogQuery(c *Client, name string, version int, ast string) error {
 	if found {
 		return c.Replace(body, "aglog", "ensure aglog query "+name)
 	}
-	_, err = c.Post([]map[string]any{body}, "aglog", "ensure aglog query "+name, false)
-	return err
+	if _, err := c.Post([]map[string]any{body}, "aglog", "ensure aglog query "+name, false); err != nil {
+		// Lost a create race with another agent pinning the same query: one
+		// re-read, then re-apply the drift logic on the winner's document.
+		doc, won := createRaceDoc(c, id, err)
+		if !won {
+			return err
+		}
+		if v, ok := doc["version"].(float64); ok && int(v) == version && str(doc, "ast") == ast {
+			return nil // the winner pinned the identical document — idempotent
+		}
+		return c.Replace(body, "aglog", "ensure aglog query "+name)
+	}
+	return nil
 }

@@ -28,6 +28,13 @@ func allowedPredicates() string {
 // shared by the CLI (`aglog link`) and the Desktop API (POST /api/v1/link).
 // Returns "linked" or "already_linked". Errors on unknown predicate or
 // missing subject/object.
+//
+// Atomicity (plan Task 18d): the mutation is ONE WoqlUpdate — a single
+// /api/woql transaction — never a document read-modify-write. Set-typed
+// predicates append via AddTriple (the store dedupes Set edges, so a
+// duplicate add is a no-op, not an error); single-valued predicates are
+// replaced by one Or(delete-current-then-add, add-when-absent) transaction.
+// Concurrent links to the same subject therefore cannot lose updates.
 func ApplyLink(c *Client, subject, pred, object, author string) (string, error) {
 	isSet, ok := predicateCardinality[pred]
 	if !ok {
@@ -45,17 +52,6 @@ func ApplyLink(c *Client, subject, pred, object, author string) (string, error) 
 	} else if !found {
 		return "", sentinelErrorf(ErrNotFound, "object %s not found", object)
 	}
-	if isSet {
-		cur := idList(doc, pred)
-		for _, e := range cur {
-			if e == object {
-				return "already_linked", nil
-			}
-		}
-		doc[pred] = append(cur, object)
-	} else {
-		doc[pred] = object
-	}
 	if author == "" {
 		if st, ok, _ := ReadState(); ok && st.Agent != "" {
 			author = st.Agent
@@ -64,10 +60,42 @@ func ApplyLink(c *Client, subject, pred, object, author string) (string, error) 
 	if author == "" {
 		author = "aglog"
 	}
-	if err := c.Replace(doc, author, fmt.Sprintf("link %s %s %s", subject, pred, object)); err != nil {
+	var query map[string]any
+	if isSet {
+		for _, e := range idList(doc, pred) {
+			if e == object {
+				return "already_linked", nil
+			}
+		}
+		// Add one edge. If a concurrent agent added this same edge after our
+		// read, the store dedupes it (inserts:0) — no error either way.
+		query = woqlAddTriple(subject, pred, object)
+	} else {
+		query = woqlReplaceLink(subject, pred, object)
+	}
+	if err := c.WoqlUpdate(query, author, fmt.Sprintf("link %s %s %s", subject, pred, object)); err != nil {
 		return "", err
 	}
 	return "linked", nil
+}
+
+// woqlReplaceLink is the single atomic replacement for a single-valued
+// predicate: one /api/woql transaction that deletes the current edge (if
+// any) and adds the new one. Branch 1 fires when a value exists (bind it,
+// delete it, add the new one); branch 2 when none exists. The branches are
+// mutually exclusive within the transaction, so exactly one edge remains.
+// Probed: existing→new yields deletes:1 inserts:1; unchanged value yields
+// 0/0 (net no-op, no error); cardinality is schema-checked per transaction,
+// so the subject can never end up with two values.
+func woqlReplaceLink(subject, pred, object string) map[string]any {
+	delBranch := woqlAnd(
+		woqlTriple(woqlNodeConst(subject), woqlNodeConst(pred), woqlNodeVar("Old")),
+		woqlDeleteTriple(subject, pred, woqlValueVar("Old")),
+		woqlAddTriple(subject, pred, object))
+	addBranch := woqlAnd(
+		woqlNot(woqlTriple(woqlNodeConst(subject), woqlNodeConst(pred), woqlNodeVar("Any"))),
+		woqlAddTriple(subject, pred, object))
+	return woqlOr(delBranch, addBranch)
 }
 
 // CmdLink adds one edge between existing documents.
