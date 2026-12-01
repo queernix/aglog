@@ -2,14 +2,14 @@
   "generated_at": "2026-11-30T12:00:00Z",
   "window_days": 7,
   "counts": {
-    "activities": 2,
+    "activities": 3,
     "concepts": 1,
     "knowledge": 2,
     "projects": 1,
-    "sessions": 1
+    "sessions": 2
   },
   "concept_usage": {
-    "Concept/sacct": 2
+    "Concept/sacct": 3
   },
   "findings": [
     {
@@ -27,6 +27,15 @@
       "label": "built csv export of usage",
       "hint": "Backfill mentions",
       "suggested_predicate": "mentions",
+      "suggested_object": null,
+      "severity": "info"
+    },
+    {
+      "kind": "activity_without_outcome",
+      "subject": "Activity/a3",
+      "label": "acceptance smoke: booted the serve tour (residue — no outco…",
+      "hint": "Add --outcome ok|failed|blocked to the log entry",
+      "suggested_predicate": null,
       "suggested_object": null,
       "severity": "info"
     }
