@@ -1,7 +1,7 @@
 ---
 name: agent-activity-graph
 description: "Use when doing work: log and query the agent activity graph."
-version: 1.0.0
+version: 1.1.0
 author: Hermes Agent
 license: MIT
 metadata:
@@ -16,7 +16,8 @@ durable fact, or needing prior project knowledge.
 
 A persistent TerminusDB knowledge graph of agent work. Every session, milestone,
 and durable lesson is logged with provenance; concepts link work across projects
-and time. The `aglog` CLI is the only writer.
+and time. The `aglog` binary is the only writer — via the CLI or its MCP server
+(`aglog mcp`); never hand-rolled REST.
 
 ## When to Use
 
@@ -27,6 +28,20 @@ and time. The `aglog` CLI is the only writer.
   repository (see Commits below).
 - **Lessons** — anything you'd want to know next month: `aglog know "..."`
 - **Before unfamiliar work** — pull prior knowledge: `aglog context "topic"`
+
+## MCP tools (prefer them in MCP-capable harnesses)
+
+Hermes exposes the same domain core as typed MCP tools (server: `aglog mcp`) —
+when present, prefer them: schema-validated inputs, no shell quoting, structured
+results. Same binary, same session state file (`.aglog-session.json` in the cwd).
+
+- `aglog_query` {query, count?} → structured hits (id, kind, statement/summary, at, about)
+- `aglog_log` {kind, summary, detail?, mentions?, artifacts?, outcome?, commit?, repo?} — CLI flag rules apply verbatim (`commit` XOR `artifacts`; `repo` needs artifacts-or-commit)
+- `aglog_know` {statement, about?, detail?}
+- `aglog_session` {action: start|end, project, agent, summary?, model?, provider?, parent_session?, repo?, repo_remote?, repo_path?}
+
+The CLI shapes below remain the universal path (scripts, cron, non-MCP
+environments) and the reference semantics; the tools mirror them exactly.
 
 ## Commands (copy-paste shapes)
 
@@ -61,6 +76,11 @@ Mention concepts on every log (`--mentions`). Link activities with `--related-to
 only when the relationship is real (this fix follows that failure). Do NOT force
 links — the weekly review catches orphans; `aglog review` is the check, `aglog link`
 the fix.
+
+`aglog link` never auto-creates the object node — linking a review finding to a
+not-yet-existing concept fails with "object not found". Create the concept first
+(`aglog log --mentions <label>` or `aglog know ... --about <label>`), then re-run
+the link.
 
 ## Commits
 
