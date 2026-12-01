@@ -3,6 +3,7 @@ package internal
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -64,6 +65,27 @@ func (c *Client) do(method, path string, params url.Values, body any) ([]byte, i
 
 func apiErr(action string, status int, body []byte) error {
 	return fmt.Errorf("%s: HTTP %d: %s", action, status, truncate(string(body), 400))
+}
+
+// ErrDuplicateDocument wraps POST failures caused by an existing document id
+// (the live shape, probed on 12.1.0-rc3: HTTP 400, api:error @type
+// api:DocumentIdAlreadyExists). The Ensure* helpers match it with errors.Is
+// to recognize a lost create race and recover via a single re-read.
+var ErrDuplicateDocument = errors.New("duplicate document id")
+
+// isDocIdAlreadyExists reports whether an error body is the documented
+// duplicate-id failure. Parsed structurally, not by message text: only the
+// api:error @type field decides.
+func isDocIdAlreadyExists(data []byte) bool {
+	var e struct {
+		Error struct {
+			Type string `json:"@type"`
+		} `json:"api:error"`
+	}
+	if err := json.Unmarshal(data, &e); err != nil {
+		return false
+	}
+	return e.Error.Type == "api:DocumentIdAlreadyExists"
 }
 
 // Ping reports whether the TerminusDB server answers.
@@ -188,7 +210,11 @@ func (c *Client) Post(docs []map[string]any, author, message string, overwrite b
 		return nil, err
 	}
 	if status < 200 || status >= 300 {
-		return nil, apiErr("post documents", status, data)
+		err := apiErr("post documents", status, data)
+		if isDocIdAlreadyExists(data) {
+			return nil, fmt.Errorf("%w: %v", ErrDuplicateDocument, err)
+		}
+		return nil, err
 	}
 	var ids []string
 	if err := json.Unmarshal(data, &ids); err != nil {
@@ -338,6 +364,53 @@ func woqlOr(conds ...map[string]any) map[string]any {
 // conjunction over already-bound variables).
 func woqlNot(query map[string]any) map[string]any {
 	return map[string]any{"@type": "Not", "query": query}
+}
+
+// --- WOQL update plumbing (atomic link mutations, plan Task 18d) ---
+
+// WoqlUpdate runs one WOQL update query (AddTriple/DeleteTriple verbs) as a
+// single server-side transaction and commits it with author/message. Wire
+// shape: POST /api/woql/{account}/{db} with {"query": <AST>,
+// "commit_info": {"author", "message"}} — the same fields the client SDKs
+// pass through client.query(); probed live: /api/log shows both. TerminusDB
+// serializes write transactions (the response carries a
+// transaction_retry_count), so one request is one atomic mutation even under
+// concurrent callers.
+func (c *Client) WoqlUpdate(query map[string]any, author, message string) error {
+	data, status, err := c.do("POST", "/api/woql/"+c.cfg.Account+"/"+c.cfg.DB, nil,
+		map[string]any{"query": query, "commit_info": map[string]any{"author": author, "message": message}})
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return apiErr("woql update", status, data)
+	}
+	return nil
+}
+
+// woqlAddTriple builds the AddTriple update verb — the atomic edge-add
+// primitive. Probed on 12.1.0-rc3: the WOQL class reference's AddLink/
+// DeleteLink AST shapes are rejected ("Not well formed WOQL JSON-LD");
+// AddTriple/DeleteTriple with Value objects are the accepted shapes. The
+// graph store dedupes Set edges (a duplicate AddTriple returns inserts:0,
+// no error) and schema-checks per transaction (a nonexistent object fails
+// with api:WOQLSchemaCheckFailure; a second value on a single-cardinality
+// property fails with instance_has_wrong_cardinality).
+func woqlAddTriple(subject, predicate, object string) map[string]any {
+	return map[string]any{"@type": "AddTriple",
+		"subject":   woqlNodeConst(subject),
+		"predicate": woqlNodeConst(predicate),
+		"object":    woqlValueNode(object)}
+}
+
+// woqlDeleteTriple builds the DeleteTriple update verb. object may be a
+// constant (woqlValueNode) or a variable (woqlValueVar) bound by an earlier
+// conjunct. Deleting an absent edge is a no-op (deletes:0), not an error.
+func woqlDeleteTriple(subject, predicate string, object map[string]any) map[string]any {
+	return map[string]any{"@type": "DeleteTriple",
+		"subject":   woqlNodeConst(subject),
+		"predicate": woqlNodeConst(predicate),
+		"object":    object}
 }
 
 func woqlDataVar(v string) map[string]any { return map[string]any{"@type": "DataValue", "variable": v} }

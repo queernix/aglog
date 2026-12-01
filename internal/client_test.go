@@ -2,6 +2,7 @@ package internal
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -316,5 +317,74 @@ func TestClientSearchHTTPError(t *testing.T) {
 	c := NewClient(Config{URL: ts.URL, User: "admin", Key: "root", Account: "admin", DB: "db1"})
 	if _, err := c.Search("q", SearchHybrid, nil, 10); err == nil {
 		t.Fatal("expected error on HTTP 500")
+	}
+}
+
+// TestPostDuplicateErrorSentinel pins the duplicate-id contract the Ensure*
+// create-race fix depends on (plan Task 18d): posting a document whose id
+// already exists fails with an error matching ErrDuplicateDocument (the
+// live shape, probed: HTTP 400, api:error @type api:DocumentIdAlreadyExists).
+func TestPostDuplicateErrorSentinel(t *testing.T) {
+	c := testClient(t)
+	if err := c.CreateDB("aglog test", "throwaway"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ApplySchema(SchemaDocs()); err != nil {
+		t.Fatal(err)
+	}
+	doc := map[string]any{"@type": "Concept", "@id": "Concept/dup", "label": "dup"}
+	if _, err := c.Post([]map[string]any{doc}, "tester", "first", false); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.Post([]map[string]any{doc}, "tester", "second", false)
+	if err == nil {
+		t.Fatal("expected duplicate-id error, got nil")
+	}
+	if !errors.Is(err, ErrDuplicateDocument) {
+		t.Fatalf("duplicate Post must match ErrDuplicateDocument: %v", err)
+	}
+	// A non-duplicate HTTP error must NOT match the sentinel.
+	_, err = c.Post([]map[string]any{{"@type": "NoSuchClass", "@id": "X/1"}}, "tester", "bad type", false)
+	if err == nil {
+		t.Fatal("expected schema error, got nil")
+	}
+	if errors.Is(err, ErrDuplicateDocument) {
+		t.Fatalf("schema error must not match ErrDuplicateDocument: %v", err)
+	}
+}
+
+// TestWoqlUpdateRequestShape pins the WOQL update wire contract with an
+// httptest stub: POST /api/woql/{account}/{db}, body {"query": <AST>,
+// "commit_info": {author, message}} — the atomic link mutation transport.
+func TestWoqlUpdateRequestShape(t *testing.T) {
+	var gotMethod, gotPath string
+	var gotBody map[string]any
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath = r.Method, r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(b, &gotBody); err != nil {
+			t.Errorf("request body not JSON: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"@type":"api:WoqlResponse","api:status":"api:success","bindings":[{}],"deletes":0,"inserts":1}`)
+	}))
+	defer ts.Close()
+	c := NewClient(Config{URL: ts.URL, User: "admin", Key: "root", Account: "admin", DB: "db1"})
+	query := map[string]any{"@type": "AddTriple",
+		"subject":   woqlNodeConst("Activity/a1"),
+		"predicate": woqlNodeConst("mentions"),
+		"object":    woqlValueNode("Concept/c1")}
+	if err := c.WoqlUpdate(query, "hermes", "link Activity/a1 mentions Concept/c1"); err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != "POST" || gotPath != "/api/woql/admin/db1" {
+		t.Fatalf("request: %s %s, want POST /api/woql/admin/db1", gotMethod, gotPath)
+	}
+	if !reflect.DeepEqual(gotBody["query"], query) {
+		t.Fatalf("query AST not carried verbatim: %v", gotBody["query"])
+	}
+	ci, ok := gotBody["commit_info"].(map[string]any)
+	if !ok || ci["author"] != "hermes" || ci["message"] != "link Activity/a1 mentions Concept/c1" {
+		t.Fatalf("commit_info wrong: %v", gotBody["commit_info"])
 	}
 }
