@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestScoreText(t *testing.T) {
@@ -248,9 +249,10 @@ func TestContextDocsFallbackOnSearchError(t *testing.T) {
 	}
 }
 
-// TestContextSearchFallbackLive proves the fallback activates on the live
-// stack: the vectorizer schema change is deliberately not applied, so
-// /api/search 500s and `aglog context` must behave exactly as before.
+// TestContextSearchFallbackLive covers the stack where search is NOT
+// available (no vectorizer schema / embedding endpoint): /api/search errors
+// and `aglog context` must behave exactly as before. On a vector-enabled
+// stack this test self-skips — TestContextSearchPathLive is the inverse.
 func TestContextSearchFallbackLive(t *testing.T) {
 	setupCmdDB(t)
 	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Context Search Fallback"}); err != nil {
@@ -273,5 +275,70 @@ func TestContextSearchFallbackLive(t *testing.T) {
 	})
 	if !strings.Contains(out, "TerminusDB serves the agent log on 6363") {
 		t.Fatalf("fallback run missing seeded hit:\n%s", out)
+	}
+}
+
+// TestContextSearchPathLive proves the search seam is live on a vector-enabled
+// stack — the inverse of TestContextSearchFallbackLive: /api/search answers,
+// the seeded lesson is among its hits, and CmdContext renders it. contextDocs
+// only takes the fallback on a search error, so a successful search here means
+// the run went through the /api/search path. Skips when search is unavailable
+// (the fallback test covers that stack).
+func TestContextSearchPathLive(t *testing.T) {
+	setupCmdDB(t)
+	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Context Search Live"}); err != nil {
+		t.Fatal(err)
+	}
+	const seeded = "TerminusDB hybrid search serves the agent log on 6363"
+	if err := CmdKnow([]string{seeded, "--about", "terminusdb"}); err != nil {
+		t.Fatal(err)
+	}
+
+	c := NewClient(LoadConfig())
+	// Docs: a freshly committed document indexes asynchronously; the first
+	// search can be empty while the catch-up runs. Retry a bounded window.
+	var hitID string
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		hits, err := c.Search("terminusdb hybrid search lesson", SearchHybrid, []string{"Knowledge", "Activity"}, 6)
+		if err != nil {
+			t.Skipf("search unavailable on this stack (%v) — vector stack required", err)
+		}
+		for _, h := range hits {
+			if !strings.HasPrefix(h.ID, "Knowledge/") {
+				continue
+			}
+			raw, found, err := c.GetOne(h.ID)
+			if err != nil || !found {
+				continue
+			}
+			if str(raw, "statement") == seeded {
+				hitID = h.ID
+				break
+			}
+		}
+		if hitID != "" {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if hitID == "" {
+		t.Fatal("seeded lesson not in hybrid search hits after 30s (index catch-up)")
+	}
+
+	// fts mode must answer too — the seam is real, not vector-only.
+	if _, err := c.Search("terminusdb hybrid search lesson", SearchFTS, []string{"Knowledge", "Activity"}, 6); err != nil {
+		t.Fatalf("fts search failed after hybrid succeeded: %v", err)
+	}
+
+	// CmdContext must render the seeded hit via the search path (search
+	// answered above, so contextDocs did not fall back).
+	out := captureStdout(t, func() {
+		if err := CmdContext([]string{"terminusdb", "--count", "3"}); err != nil {
+			t.Errorf("CmdContext: %v", err)
+		}
+	})
+	if !strings.Contains(out, seeded) {
+		t.Fatalf("search-path run missing seeded hit:\n%s", out)
 	}
 }

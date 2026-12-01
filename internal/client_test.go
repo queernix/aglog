@@ -79,15 +79,44 @@ func TestClientDocuments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The schema graph always contains one @context doc; count Class docs.
-	n := 0
+	// The schema graph always contains one @context doc; count Class docs
+	// against the Class docs in SchemaDocs (which also carries the @context).
+	var n, want int
 	for _, d := range classes {
 		if typeOf(d) == "Class" {
 			n++
 		}
 	}
-	if n != len(SchemaDocs()) {
-		t.Fatalf("expected %d schema classes, got %d", len(SchemaDocs()), n)
+	for _, d := range SchemaDocs() {
+		if typeOf(d) == "Class" {
+			want++
+		}
+	}
+	if n != want {
+		t.Fatalf("expected %d schema classes, got %d", want, n)
+	}
+	// the @context replacement (store_indices gate for automatic indexing)
+	// must be live in the schema graph after ApplySchema.
+	var ctx map[string]any
+	for _, d := range classes {
+		if typeOf(d) == "@context" {
+			ctx = d
+		}
+	}
+	if ctx == nil {
+		t.Fatal("schema graph has no @context document")
+	}
+	meta, _ := ctx["@metadata"].(map[string]any)
+	tdb, _ := meta["terminusdb"].(map[string]any)
+	opts, _ := tdb["options"].([]any)
+	found := false
+	for _, o := range opts {
+		if o == "store_indices" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("@context missing @metadata.terminusdb.options [\"store_indices\"]: %v", ctx)
 	}
 
 	// insert (supplied id) + list + getone
