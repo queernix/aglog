@@ -111,20 +111,28 @@ func (c *Client) DeleteDB() error {
 	return nil
 }
 
-// ApplySchema applies the class documents to the schema graph. Idempotent:
-// existing classes are PUT (full replacement), missing ones POSTed. TerminusDB
-// v12 rejects POST+overwrite on the schema graph (DocumentIdAlreadyExists)
-// and PUT 404s on missing docs — create is POST, update is PUT (schema CRUD
-// docs); the split is computed client-side from the current schema.
+// ApplySchema applies the schema documents (the @context plus the classes) to
+// the schema graph. Idempotent: existing documents are PUT (full replacement),
+// missing ones POSTed. TerminusDB v12 rejects POST+overwrite on the schema
+// graph (DocumentIdAlreadyExists) and PUT 404s on missing docs — create is
+// POST, update is PUT (schema CRUD docs); the split is computed client-side
+// from the current schema. The @context document is the exception: it exists
+// from CreateDB on, and rc3 rejects POSTing it outright ("Inserting contexts
+// is not allowed without a 'full replace'"), so it always routes through the
+// PUT replacement when present.
 func (c *Client) ApplySchema(docs []map[string]any) error {
 	existing, err := c.ListSchema()
 	if err != nil {
 		return err
 	}
 	have := map[string]bool{}
+	haveContext := false
 	for _, d := range existing {
-		if typeOf(d) == "Class" {
+		switch typeOf(d) {
+		case "Class":
 			have[idOf(d)] = true
+		case "@context":
+			haveContext = true
 		}
 	}
 	params := url.Values{
@@ -134,6 +142,14 @@ func (c *Client) ApplySchema(docs []map[string]any) error {
 	}
 	var create, replace []map[string]any
 	for _, d := range docs {
+		if typeOf(d) == "@context" {
+			if haveContext {
+				replace = append(replace, d)
+			} else {
+				create = append(create, d)
+			}
+			continue
+		}
 		if have[idOf(d)] {
 			replace = append(replace, d)
 		} else {

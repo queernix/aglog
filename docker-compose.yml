@@ -20,6 +20,15 @@ services:
       # VECTORLINK_EMBED_* env from the upstream vectorsearch compose.
       TERMINUSDB_INDEXER_BACKEND: vectorlink
       TERMINUSDB_STORE: /app/terminusdb/storage
+      # VectorLink embedding provider: the host Ollama daemon (user-installed,
+      # not managed by this compose). The container reaches it via podman's
+      # host gateway alias (verified reachable from the compose network).
+      # Params lock into the vectorlink store at first init; changing them
+      # later requires deleting storage/vectorlink and reindexing.
+      VECTORLINK_EMBED_PROVIDER: openai_compatible
+      VECTORLINK_EMBED_URL: http://host.containers.internal:11434
+      VECTORLINK_MODEL: hf.co/nomic-ai/nomic-embed-text-v2-moe-GGUF:Q8_0
+      VECTORLINK_DIM: "768"
     volumes:
       - terminusdb_storage:/app/terminusdb/storage
 
