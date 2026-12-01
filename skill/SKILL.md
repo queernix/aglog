@@ -106,6 +106,9 @@ aglog log --kind implement \
 - One canonical slug per repository, used consistently (`aglog` — not
   sometimes a path, sometimes a URL). Don't batch multiple commits into one
   entry unless they're one logical change.
+- **Never amend or rewrite a commit that has been `--commit`-pinned** — the
+  graph holds the hash, and rewriting orphans the pin (the reference outlives
+  the commit). Fixes to pinned commits land as NEW commits.
 
 ## Session mechanics
 
@@ -113,3 +116,8 @@ aglog log --kind implement \
 picks it up automatically. If a command says "no active session", run
 `aglog session start` first. After `aglog log`, the activity id is remembered —
 `aglog know` attributes lessons to it automatically.
+
+After pulling new commits to the repo, rebuild and reinstall the CLI
+(`make install`) before interactive use — an installed binary that lags the
+repo silently rejects new flags and whitelists with usage or
+`predicate_not_allowed` errors that look like bugs in the current code.
