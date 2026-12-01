@@ -1,6 +1,6 @@
 services:
   terminusdb:
-    image: terminusdb/terminusdb-server:v12
+    image: terminusdb/terminusdb-server:v12.1.0-rc3
     container_name: terminusdb
     restart: unless-stopped
     ports:
@@ -8,6 +8,18 @@ services:
     environment:
       # Local dev password. Bound to 127.0.0.1; change for anything beyond localhost.
       TERMINUSDB_ADMIN_PASS: root
+      # rc3 changed the default store layout to ~/.terminusdb/db and the image
+      # does not export TERMINUSDB_STORE (contrary to the 12.1.0-rc3 release
+      # notes). Point the store at the mounted volume so the database stays at
+      # /app/terminusdb/storage/db (the v12 location) and the opt-in vectorlink
+      # index would live at /app/terminusdb/storage/vectorlink.
+      # Embedded VectorLink 2.0 engine, opt-in per the 12.1-rc docs. Note: even
+      # full-text search requires an OpenAI-compatible embedding endpoint (the
+      # engine embeds every indexed document at commit time); without one all
+      # search endpoints fail. To enable search, add the Ollama sidecar and
+      # VECTORLINK_EMBED_* env from the upstream vectorsearch compose.
+      TERMINUSDB_INDEXER_BACKEND: vectorlink
+      TERMINUSDB_STORE: /app/terminusdb/storage
     volumes:
       - terminusdb_storage:/app/terminusdb/storage
 
