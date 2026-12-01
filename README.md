@@ -37,6 +37,15 @@ hermes skills install queernix/aglog-skills/agent-activity-graph
 hermes mcp add aglog --command "$(command -v aglog)" --args mcp
 ```
 
+### Upgrading
+
+- Run `make install` after pulling — stale installed binaries reject new flags.
+- End active sessions before upgrading, or restart the session right after — a
+  pre-actor state file (legacy `agent` field) is only bridged with a warning.
+- **Never** run an *old* binary's `aglog init` against a migrated database: it
+  silently re-adds the retired `Agent` class and corrupts the schema/data
+  agreement — the version-skew guard only catches the forward direction.
+
 The weekly review cron, dogfooding conventions, and operational notes are
 documented in the operations section (Task 23 expands this README).
 

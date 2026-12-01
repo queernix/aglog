@@ -37,9 +37,22 @@ func ReadState() (State, bool, error) {
 	if err != nil {
 		return State{}, false, err
 	}
-	var st State
-	if err := json.Unmarshal(b, &st); err != nil {
+	// stateFile dual-decodes the legacy "agent" key (Go cannot carry two
+	// json tags on one field): pre-18g binaries wrote the actor under it,
+	// and an in-flight old-binary state file must not silently degrade
+	// commit provenance until the next session start.
+	var sf struct {
+		State
+		Agent string `json:"agent"`
+	}
+	if err := json.Unmarshal(b, &sf); err != nil {
 		return State{}, false, err
+	}
+	st := sf.State
+	if st.Actor == "" && sf.Agent != "" {
+		st.Actor = sf.Agent
+		fmt.Fprintln(os.Stderr,
+			"aglog: session state is pre-actor (legacy agent field); consider restarting the session with the new binary")
 	}
 	return st, st.SessionID != "", nil
 }

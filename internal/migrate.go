@@ -473,6 +473,18 @@ func migrateApply(c *Client, id string, dryRun bool) error {
 		// append-only; revert is a new migration).
 		return fmt.Errorf("migration %s already applied (no-op); migrations are append-only — fix-forward with a new migration", m.ID)
 	}
+	// Registry order: a migration applies only after every EARLIER entry
+	// has landed (per the DB's MigrationRecords). Without this check an
+	// out-of-order apply fails deep in the engine with a raw
+	// api:SchemaCheckFailure instead of intent.
+	for _, prev := range migrations {
+		if prev.ID == m.ID {
+			break
+		}
+		if !applied[prev.ID] {
+			return fmt.Errorf("apply migration %s first: %s", prev.ID, prev.Description)
+		}
+	}
 	if err := m.Apply(c); err != nil {
 		return err
 	}
