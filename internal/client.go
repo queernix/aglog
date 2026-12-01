@@ -259,6 +259,100 @@ func (c *Client) ListSchema() ([]map[string]any, error) {
 	return docs, nil
 }
 
+// --- WOQL query plumbing ---
+
+// Woql runs a WOQL query (JSON AST per the WOQL class reference) against the
+// configured database and returns the solution bindings. Wire shape: POST
+// /api/woql/{account}/{db} with {"query": <AST>}; the response is an
+// api:WoqlResponse envelope whose "bindings" array holds one object per
+// solution (node values as bare ids, literals as {"@type","@value"} pairs).
+func (c *Client) Woql(query map[string]any) ([]map[string]any, error) {
+	data, status, err := c.do("POST", "/api/woql/"+c.cfg.Account+"/"+c.cfg.DB, nil, map[string]any{"query": query})
+	if err != nil {
+		return nil, err
+	}
+	if status < 200 || status >= 300 {
+		return nil, apiErr("woql query", status, data)
+	}
+	var resp struct {
+		Bindings []map[string]any `json:"bindings"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, fmt.Errorf("decode woql response: %w; body: %s", err, truncate(string(data), 300))
+	}
+	return resp.Bindings, nil
+}
+
+// WOQL AST builders (WOQL class reference: NodeValue/Value tagged unions;
+// Triple/And/Or/ReadDocument/Greater). Only the shapes aglog needs.
+
+func woqlNodeVar(v string) map[string]any   { return map[string]any{"@type": "NodeValue", "variable": v} }
+func woqlNodeConst(n string) map[string]any { return map[string]any{"@type": "NodeValue", "node": n} }
+func woqlValueVar(v string) map[string]any  { return map[string]any{"@type": "Value", "variable": v} }
+func woqlValueNode(n string) map[string]any { return map[string]any{"@type": "Value", "node": n} }
+
+// woqlTriple builds a Triple edge pattern.
+func woqlTriple(subject, predicate, object map[string]any) map[string]any {
+	return map[string]any{"@type": "Triple", "subject": subject, "predicate": predicate, "object": object}
+}
+
+// woqlAnd / woqlOr combine subqueries.
+func woqlAnd(conds ...map[string]any) map[string]any {
+	return map[string]any{"@type": "And", "and": conds}
+}
+func woqlOr(conds ...map[string]any) map[string]any {
+	return map[string]any{"@type": "Or", "or": conds}
+}
+
+// woqlDocBranch builds one document-type branch: every <class> document
+// (variable "D"), narrowed by conds, with the full document bound to "Doc"
+// via ReadDocument. conds may bind join variables ("S", "A").
+func woqlDocBranch(class string, conds ...map[string]any) map[string]any {
+	isa := woqlTriple(woqlNodeVar("D"), woqlNodeConst("rdf:type"), woqlNodeConst("@schema:"+class))
+	read := map[string]any{"@type": "ReadDocument",
+		"identifier": woqlNodeVar("D"), "document": woqlValueVar("Doc")}
+	conds = append([]map[string]any{isa}, conds...)
+	return woqlAnd(append(conds, read)...)
+}
+
+// woqlAtAfter is the pushed-down days filter: the document's "at" must be
+// >= cutoff (Gte, matching activitiesAfter/knowledgeAfter), compared as
+// xsd:dateTime (the literal must be typed — an untyped string silently
+// never filters).
+func woqlAtAfter(cutoff string) map[string]any {
+	return woqlAnd(
+		woqlTriple(woqlNodeVar("D"), woqlNodeConst("at"), woqlValueVar("At")),
+		map[string]any{"@type": "Gte",
+			"left": map[string]any{"@type": "DataValue", "variable": "At"},
+			"right": map[string]any{"@type": "DataValue",
+				"data": map[string]any{"@type": "xsd:dateTime", "@value": cutoff}}},
+	)
+}
+
+// woqlDocs runs a pattern query and returns the full documents bound to
+// "Doc", deduplicated by @id (branches are written to yield one solution
+// per document; the dedupe keeps the output contract intact regardless).
+func (c *Client) woqlDocs(query map[string]any) ([]map[string]any, error) {
+	bindings, err := c.Woql(query)
+	if err != nil {
+		return nil, err
+	}
+	docs := make([]map[string]any, 0, len(bindings))
+	seen := map[string]bool{}
+	for _, b := range bindings {
+		d, ok := b["Doc"].(map[string]any)
+		if !ok {
+			continue
+		}
+		if seen[idOf(d)] {
+			continue
+		}
+		seen[idOf(d)] = true
+		docs = append(docs, d)
+	}
+	return docs, nil
+}
+
 // listAs fetches one document type and parses it into the typed model.
 func listAs[T Document](c *Client, docType string, parse func(map[string]any) T) ([]T, error) {
 	raw, err := c.List(docType)
@@ -292,3 +386,51 @@ func (c *Client) Concepts() ([]Concept, error) { return listAs(c, "Concept", par
 
 // Artifacts returns every Artifact document, parsed into the typed model.
 func (c *Client) Artifacts() ([]Artifact, error) { return listAs(c, "Artifact", parseArtifact) }
+
+// --- /api/search plumbing ---
+
+// Search modes understood by /api/search (hybrid combines vector and fts).
+const (
+	SearchHybrid = "hybrid"
+	SearchFTS    = "fts"
+)
+
+// SearchHit is one ranked /api/search result: the document id (percent-
+// decoded on return) and the best-matching chunk's distance (0 = identical,
+// 0.5 unrelated, 1 opposite).
+type SearchHit struct {
+	ID       string  `json:"id"`
+	Distance float64 `json:"distance"`
+}
+
+// Search runs /api/search against the configured database (TerminusDB 12.1
+// hybrid search). Wire shape: POST /api/search/{account}/{db} with a JSON
+// body {"q","mode","count","doc_type"}; the response is a JSON array of
+// hits ordered nearest first. Any HTTP error is returned verbatim — callers
+// decide whether to fall back.
+func (c *Client) Search(q, mode string, docTypes []string, count int) ([]SearchHit, error) {
+	body := map[string]any{"q": q, "mode": mode}
+	if count > 0 {
+		body["count"] = count
+	}
+	if len(docTypes) > 0 {
+		body["doc_type"] = docTypes
+	}
+	data, status, err := c.do("POST", "/api/search/"+c.cfg.Account+"/"+c.cfg.DB, nil, body)
+	if err != nil {
+		return nil, err
+	}
+	if status < 200 || status >= 300 {
+		return nil, apiErr("search", status, data)
+	}
+	var hits []SearchHit
+	if err := json.Unmarshal(data, &hits); err != nil {
+		return nil, fmt.Errorf("decode search response: %w; body: %s", err, truncate(string(data), 300))
+	}
+	for i, h := range hits {
+		if u, uerr := url.PathUnescape(h.ID); uerr == nil {
+			hits[i].ID = u
+		}
+	}
+	return hits, nil
+}

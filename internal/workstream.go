@@ -23,9 +23,13 @@ func errProjectNotFound(id string) error {
 	return sentinelErrorf(ErrNotFound, "project %s not found", id)
 }
 
-// CollectWorkstream gathers a project's sessions, activities and knowledge,
-// sorted per spec §3.2 (/timeline). days filters activities+knowledge only.
-// Single data path for `aglog workstream` (markdown) and the Desktop API.
+// CollectWorkstream gathers a project's sessions, activities and knowledge
+// via a single project-scoped WOQL traversal query (sessions of the project
+// → activities of those sessions → knowledge discovered in those
+// activities), with the days window pushed down onto activities+knowledge
+// only. The documented sorts (started_at / at asc) and the WorkstreamData
+// contract are unchanged. Single data path for `aglog workstream` (markdown)
+// and the Desktop API.
 func CollectWorkstream(c *Client, projectID string, days int) (WorkstreamData, error) {
 	raw, found, err := c.GetOne(projectID)
 	if err != nil {
@@ -35,49 +39,58 @@ func CollectWorkstream(c *Client, projectID string, days int) (WorkstreamData, e
 		return WorkstreamData{}, errProjectNotFound(projectID)
 	}
 	project := parseProject(raw)
-	sessions, err := c.Sessions()
-	if err != nil {
-		return WorkstreamData{}, err
-	}
-	activities, err := c.Activities()
-	if err != nil {
-		return WorkstreamData{}, err
-	}
-	knowledge, err := c.KnowledgeDocs()
-	if err != nil {
-		return WorkstreamData{}, err
-	}
 
+	cutoff := ""
+	if days > 0 {
+		cutoff = timeNowUTCAddDays(-days)
+	}
+	docs, err := c.woqlDocs(workstreamWoqlQuery(projectID, cutoff))
+	if err != nil {
+		return WorkstreamData{}, err
+	}
 	d := WorkstreamData{Project: project,
 		Sessions: []Session{}, Activities: []Activity{}, Knowledge: []Knowledge{}}
-	sessIDs := map[string]bool{}
-	for _, s := range sessions {
-		if s.ProjectID() == projectID {
-			d.Sessions = append(d.Sessions, s)
-			sessIDs[s.ID()] = true
-		}
-	}
-	actIDs := map[string]bool{}
-	for _, a := range activities {
-		if sessIDs[a.SessionID()] {
-			d.Activities = append(d.Activities, a)
-			actIDs[a.ID()] = true
-		}
-	}
-	for _, k := range knowledge {
-		if k.DiscoveredIn() != "" && actIDs[k.DiscoveredIn()] {
-			d.Knowledge = append(d.Knowledge, k)
+	for _, doc := range docs {
+		switch typeOf(doc) {
+		case "Session":
+			d.Sessions = append(d.Sessions, parseSession(doc))
+		case "Activity":
+			d.Activities = append(d.Activities, parseActivity(doc))
+		case "Knowledge":
+			d.Knowledge = append(d.Knowledge, parseKnowledge(doc))
 		}
 	}
 	sort.Slice(d.Sessions, func(i, j int) bool { return d.Sessions[i].StartedAt() < d.Sessions[j].StartedAt() })
 	sort.Slice(d.Activities, func(i, j int) bool { return d.Activities[i].At() < d.Activities[j].At() })
 	sort.Slice(d.Knowledge, func(i, j int) bool { return d.Knowledge[i].At() < d.Knowledge[j].At() })
-	if days > 0 {
-		cutoff := timeNowUTCAddDays(-days)
-		d.Activities = activitiesAfter(d.Activities, cutoff)
-		d.Knowledge = knowledgeAfter(d.Knowledge, cutoff)
-	}
 	return d, nil
+}
+
+// workstreamWoqlQuery builds the /timeline traversal: three Or-branches, the
+// project scope pushed down as join triples (session.project = p for
+// sessions; activity.session → S, S.project = p for activities;
+// knowledge.discovered_in → A, A.session → S, S.project = p for knowledge).
+// A non-empty cutoff additionally pins activities+knowledge to at >= cutoff
+// (Gte over a typed xsd:dateTime); sessions are never windowed.
+func workstreamWoqlQuery(projectID, cutoff string) map[string]any {
+	var actConds, knConds []map[string]any
+	actConds = append(actConds,
+		woqlTriple(woqlNodeVar("D"), woqlNodeConst("session"), woqlValueVar("S")),
+		woqlTriple(woqlNodeVar("S"), woqlNodeConst("project"), woqlValueNode(projectID)))
+	knConds = append(knConds,
+		woqlTriple(woqlNodeVar("D"), woqlNodeConst("discovered_in"), woqlValueVar("A")),
+		woqlTriple(woqlNodeVar("A"), woqlNodeConst("session"), woqlValueVar("S")),
+		woqlTriple(woqlNodeVar("S"), woqlNodeConst("project"), woqlValueNode(projectID)))
+	if cutoff != "" {
+		actConds = append(actConds, woqlAtAfter(cutoff))
+		knConds = append(knConds, woqlAtAfter(cutoff))
+	}
+	return woqlOr(
+		woqlDocBranch("Session",
+			woqlTriple(woqlNodeVar("D"), woqlNodeConst("project"), woqlValueNode(projectID))),
+		woqlDocBranch("Activity", actConds...),
+		woqlDocBranch("Knowledge", knConds...),
+	)
 }
 
 // RenderWorkstream exports a project's workstream log as markdown.

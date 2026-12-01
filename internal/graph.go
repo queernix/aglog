@@ -96,71 +96,83 @@ type GraphOptions struct {
 	ProjectID string // "" = all projects
 }
 
-// FetchGraph collects all seven document types, applies filters, and builds
-// the node-link JSON. Single data path for `aglog graph` and the Desktop API.
+// FetchGraph collects the document graph as node-link JSON via a single WOQL
+// pattern query with the project/days filters pushed down server-side: one
+// Or-branch per document type (rdf:type + ReadDocument), the project scope
+// expressed as join triples on the session→activity→discovered_in chain,
+// and the days window as a Gte over a typed xsd:dateTime cutoff. One round
+// trip replaces the seven Lists + client-side filtering. Single data path
+// for `aglog graph` and the Desktop API; the GraphJSON contract is unchanged.
 func FetchGraph(c *Client, opts GraphOptions) (GraphJSON, error) {
-	agents, err := c.Agents()
-	if err != nil {
-		return GraphJSON{}, err
-	}
-	projects, err := c.Projects()
-	if err != nil {
-		return GraphJSON{}, err
-	}
-	sessions, err := c.Sessions()
-	if err != nil {
-		return GraphJSON{}, err
-	}
-	activities, err := c.Activities()
-	if err != nil {
-		return GraphJSON{}, err
-	}
-	knowledge, err := c.KnowledgeDocs()
-	if err != nil {
-		return GraphJSON{}, err
-	}
-	concepts, err := c.Concepts()
-	if err != nil {
-		return GraphJSON{}, err
-	}
-	artifacts, err := c.Artifacts()
-	if err != nil {
-		return GraphJSON{}, err
-	}
-
-	if opts.ProjectID != "" {
-		keepSessions := map[string]bool{}
-		keptSessions := []Session{}
-		for _, s := range sessions {
-			if s.ProjectID() == opts.ProjectID {
-				keptSessions = append(keptSessions, s)
-				keepSessions[s.ID()] = true
-			}
-		}
-		sessions = keptSessions
-		keptActs := map[string]bool{}
-		keptActivities := []Activity{}
-		for _, a := range activities {
-			if keepSessions[a.SessionID()] {
-				keptActivities = append(keptActivities, a)
-				keptActs[a.ID()] = true
-			}
-		}
-		activities = keptActivities
-		keptKnowledge := []Knowledge{}
-		for _, k := range knowledge {
-			if k.DiscoveredIn() != "" && keptActs[k.DiscoveredIn()] {
-				keptKnowledge = append(keptKnowledge, k)
-			}
-		}
-		knowledge = keptKnowledge
-	}
+	cutoff := ""
 	if opts.Days > 0 {
-		cutoff := timeNowUTCAddDays(-opts.Days)
-		activities = activitiesAfter(activities, cutoff)
-		knowledge = knowledgeAfter(knowledge, cutoff)
+		cutoff = timeNowUTCAddDays(-opts.Days)
+	}
+	docs, err := c.woqlDocs(graphWoqlQuery(opts, cutoff))
+	if err != nil {
+		return GraphJSON{}, err
+	}
+	var agents []Agent
+	var projects []Project
+	var sessions []Session
+	var activities []Activity
+	var knowledge []Knowledge
+	var concepts []Concept
+	var artifacts []Artifact
+	for _, d := range docs {
+		switch typeOf(d) {
+		case "Agent":
+			agents = append(agents, parseAgent(d))
+		case "Project":
+			projects = append(projects, parseProject(d))
+		case "Session":
+			sessions = append(sessions, parseSession(d))
+		case "Activity":
+			activities = append(activities, parseActivity(d))
+		case "Knowledge":
+			knowledge = append(knowledge, parseKnowledge(d))
+		case "Concept":
+			concepts = append(concepts, parseConcept(d))
+		case "Artifact":
+			artifacts = append(artifacts, parseArtifact(d))
+		}
 	}
 	return BuildGraph(agents, projects, sessions, activities, knowledge, concepts, artifacts), nil
+}
+
+// graphWoqlQuery builds the FetchGraph pattern query. Filter semantics are
+// pushed down exactly as the client-side filter chain had them:
+//   - project: sessions with project=p; activities whose session has
+//     project=p; knowledge discovered in such an activity (a knowledge with
+//     no discovered_in is out of scope once a project is set)
+//   - days (cutoff non-empty): activities+knowledge with at >= cutoff
+//     (Gte, typed xsd:dateTime); sessions, and the untyped nodes, stay
+func graphWoqlQuery(opts GraphOptions, cutoff string) map[string]any {
+	var sessConds, actConds, knConds []map[string]any
+	if opts.ProjectID != "" {
+		sessConds = append(sessConds,
+			woqlTriple(woqlNodeVar("D"), woqlNodeConst("project"), woqlValueNode(opts.ProjectID)))
+		actConds = append(actConds,
+			woqlTriple(woqlNodeVar("D"), woqlNodeConst("session"), woqlValueVar("S")),
+			woqlTriple(woqlNodeVar("S"), woqlNodeConst("project"), woqlValueNode(opts.ProjectID)))
+		knConds = append(knConds,
+			woqlTriple(woqlNodeVar("D"), woqlNodeConst("discovered_in"), woqlValueVar("A")),
+			woqlTriple(woqlNodeVar("A"), woqlNodeConst("session"), woqlValueVar("S")),
+			woqlTriple(woqlNodeVar("S"), woqlNodeConst("project"), woqlValueNode(opts.ProjectID)))
+	}
+	if cutoff != "" {
+		actConds = append(actConds, woqlAtAfter(cutoff))
+		knConds = append(knConds, woqlAtAfter(cutoff))
+	}
+	return woqlOr(
+		woqlDocBranch("Agent"),
+		woqlDocBranch("Project"),
+		woqlDocBranch("Session", sessConds...),
+		woqlDocBranch("Activity", actConds...),
+		woqlDocBranch("Knowledge", knConds...),
+		woqlDocBranch("Concept"),
+		woqlDocBranch("Artifact"),
+	)
 }
 
 // CmdGraph prints node-link JSON, optionally limited to a recency window.

@@ -1,7 +1,13 @@
 package internal
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -112,5 +118,122 @@ func TestClientDocuments(t *testing.T) {
 	doc2, _, _ := c.GetOne("Agent/hermes")
 	if str(doc2, "description") != "the local agent" {
 		t.Fatalf("replace did not stick: %v", doc2)
+	}
+}
+
+// TestClientWoqlRequestShape pins the /api/woql wire contract with an
+// httptest stub: POST /api/woql/{account}/{db}, body {"query": <AST>},
+// basic auth, bindings decoded from the api:WoqlResponse envelope.
+func TestClientWoqlRequestShape(t *testing.T) {
+	var gotMethod, gotPath string
+	var gotBody map[string]any
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath = r.Method, r.URL.Path
+		if u, p, ok := r.BasicAuth(); !ok || u != "admin" || p != "root" {
+			t.Errorf("basic auth missing/wrong: %q %q ok=%v", u, p, ok)
+		}
+		b, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(b, &gotBody); err != nil {
+			t.Errorf("request body not JSON: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"@type":"api:WoqlResponse","api:status":"api:success",
+		 "api:variable_names":["D","Doc"],
+		 "bindings":[{"D":"Agent/hermes","Doc":{"@id":"Agent/hermes","@type":"Agent","name":"hermes"}}],
+		 "deletes":0,"inserts":0}`)
+	}))
+	defer ts.Close()
+	c := NewClient(Config{URL: ts.URL, User: "admin", Key: "root", Account: "admin", DB: "db1"})
+	query := map[string]any{"@type": "Triple",
+		"subject":   map[string]any{"@type": "NodeValue", "variable": "D"},
+		"predicate": map[string]any{"@type": "NodeValue", "node": "rdf:type"},
+		"object":    map[string]any{"@type": "NodeValue", "node": "@schema:Agent"}}
+	bindings, err := c.Woql(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != "POST" || gotPath != "/api/woql/admin/db1" {
+		t.Fatalf("request: %s %s, want POST /api/woql/admin/db1", gotMethod, gotPath)
+	}
+	if !reflect.DeepEqual(gotBody["query"], query) {
+		t.Fatalf("query AST not carried verbatim in the query field: %v", gotBody["query"])
+	}
+	if len(bindings) != 1 {
+		t.Fatalf("expected 1 binding, got %d", len(bindings))
+	}
+	doc, ok := bindings[0]["Doc"].(map[string]any)
+	if !ok || str(doc, "name") != "hermes" {
+		t.Fatalf("Doc binding not decoded: %v", bindings[0])
+	}
+}
+
+// TestClientWoqlHTTPError pins the error path: a non-2xx WOQL response must
+// surface as an error carrying the status (fallbacks key off this).
+func TestClientWoqlHTTPError(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"api:message":"boom"}`, http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+	c := NewClient(Config{URL: ts.URL, User: "admin", Key: "root", Account: "admin", DB: "db1"})
+	if _, err := c.Woql(map[string]any{"@type": "Triple"}); err == nil {
+		t.Fatal("expected error on HTTP 500")
+	} else if !strings.Contains(err.Error(), "500") {
+		t.Fatalf("error must carry the status: %v", err)
+	}
+}
+
+// TestClientSearchRequestShape pins the /api/search wire contract with an
+// httptest stub: POST /api/search/{account}/{db}, JSON body {"q","mode",
+// "count","doc_type"}, hits decoded (id percent-decoded, distance kept).
+func TestClientSearchRequestShape(t *testing.T) {
+	var gotMethod, gotPath string
+	var gotBody map[string]any
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath = r.Method, r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(b, &gotBody); err != nil {
+			t.Errorf("request body not JSON: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `[{"id":"Knowledge/lesson%20one","distance":0.42},
+		 {"id":"Activity/fix%20login","distance":0.7}]`)
+	}))
+	defer ts.Close()
+	c := NewClient(Config{URL: ts.URL, User: "admin", Key: "root", Account: "admin", DB: "db1"})
+	hits, err := c.Search("wise lesson", SearchHybrid, []string{"Knowledge", "Activity"}, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotMethod != "POST" || gotPath != "/api/search/admin/db1" {
+		t.Fatalf("request: %s %s, want POST /api/search/admin/db1", gotMethod, gotPath)
+	}
+	if gotBody["q"] != "wise lesson" || gotBody["mode"] != "hybrid" || gotBody["count"] != float64(20) {
+		t.Fatalf("body params wrong: %v", gotBody)
+	}
+	types, ok := gotBody["doc_type"].([]any)
+	if !ok || len(types) != 2 || types[0] != "Knowledge" || types[1] != "Activity" {
+		t.Fatalf("doc_type wrong: %v", gotBody["doc_type"])
+	}
+	if len(hits) != 2 {
+		t.Fatalf("expected 2 hits, got %d", len(hits))
+	}
+	if hits[0].ID != "Knowledge/lesson one" || hits[0].Distance != 0.42 {
+		t.Fatalf("hit 0 not decoded/decoded id: %+v", hits[0])
+	}
+	if hits[1].ID != "Activity/fix login" {
+		t.Fatalf("hit 1 id not percent-decoded: %+v", hits[1])
+	}
+}
+
+// TestClientSearchHTTPError pins the error path that triggers the context
+// fallback: any non-2xx from /api/search surfaces as an error.
+func TestClientSearchHTTPError(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"api:message":"search engine 500"}`, http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+	c := NewClient(Config{URL: ts.URL, User: "admin", Key: "root", Account: "admin", DB: "db1"})
+	if _, err := c.Search("q", SearchHybrid, nil, 10); err == nil {
+		t.Fatal("expected error on HTTP 500")
 	}
 }
