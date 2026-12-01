@@ -1,0 +1,90 @@
+---
+name: agent-activity-graph
+description: "Use when starting or wrapping a work session, hitting a milestone, learning a durable fact, or needing prior project knowledge — log to and query the TerminusDB activity graph with the aglog CLI."
+version: 1.0.0
+metadata:
+  hermes:
+    tags: [knowledge-graph, audit, terminusdb, aglog]
+---
+
+# Agent Activity Graph
+
+A persistent TerminusDB knowledge graph of agent work. Every session, milestone,
+and durable lesson is logged with provenance; concepts link work across projects
+and time. The `aglog` CLI is the only writer.
+
+## When to log (and when not to)
+
+- **Session start** — first command of a task: `aglog session start --agent hermes --project <name>`
+- **Milestones** — after each meaningful unit of work: 2–5 `aglog log` calls per
+  task, not one per tool call. Log when you would narrate a checkpoint.
+  **Commits are milestones** — log them explicitly with the commit id and
+  repository (see Commits below).
+- **Lessons** — anything you'd want to know next month: `aglog know "..."`
+- **Before unfamiliar work** — pull prior knowledge: `aglog context "topic"`
+
+## Commands (copy-paste shapes)
+
+```bash
+aglog session start --agent hermes --project "Xdmod Containerization" \
+  --summary "deploy manifests" --model <model-name> --provider <provider-name>
+aglog log --kind investigate --summary "read the ingress controller docs" \
+  --mentions "openshift-ingress, cert-manager" --artifacts manifests/route.yaml --outcome ok
+aglog know "ROUTES edge-termination must match service TLS policy" \
+  --about "openshift-ingress, route-termination"
+aglog context "route termination" --count 5
+aglog link Activity/<id> related_to Activity/<earlier-id>   # only when a real relationship exists
+aglog session end
+```
+
+## Vocabulary (keep it consistent — the graph's value depends on it)
+
+- **kinds:** `investigate` `implement` `verify` `fix` `decide` `document`
+- **concepts:** lowercase-hyphen labels (`cert-manager`, `sacct`, `slurm-efficiency`).
+  The CLI normalizes case/spacing, but write them canonical anyway.
+- **artifacts:** real file paths (`--artifacts path1,path2`); same path across
+  projects joins into one node — cross-project mapping falls out for free.
+- **summaries:** be specific about tools, commands, and files whenever the
+  reference could be ambiguous out of context — "TerminusDB `/api/woql`",
+  not "the database"; "`oc get routes -n openshift-ingress`", not "a kubectl
+  command". Future `context` queries match the vocabulary you log: vague
+  summaries are unfindable.
+
+## Edge discipline
+
+Mention concepts on every log (`--mentions`). Link activities with `--related-to`
+only when the relationship is real (this fix follows that failure). Do NOT force
+links — the weekly review catches orphans; `aglog review` is the check, `aglog link`
+the fix.
+
+## Commits
+
+Every meaningful commit gets an explicit log entry carrying the commit id and
+the repository, so the graph cross-references git history:
+
+```bash
+aglog log --kind implement \
+  --summary "atomic link mutations via WOQL transactions (aglog@64a61b1)" \
+  --mentions "terminusdb, woql, concurrency" \
+  --commit 64a61b1 --repo aglog
+```
+
+- `--commit <hash> --repo <slug>` pins the exact repo state: it creates the
+  commit artifact (path = hash, commit field = hash, repository edge) in one
+  call. The summary still carries the short hash for readability.
+- **Outcomes:** every verify/fix/implement milestone carries
+  `--outcome ok|failed|blocked` — success rates and failure chains are the
+  quantitative record; prose in the summary is unqueryable.
+- **Delegation topology:** a child agent's session starts with
+  `--parent-session <parent-session-id>` — the parent passes its session id
+  in the delegation brief, making fan-out and verification chains traversable.
+- One canonical slug per repository, used consistently (`aglog` — not
+  sometimes a path, sometimes a URL). Don't batch multiple commits into one
+  entry unless they're one logical change.
+
+## Session mechanics
+
+`.aglog-session.json` in the cwd binds the workspace to the session; `aglog log`
+picks it up automatically. If a command says "no active session", run
+`aglog session start` first. After `aglog log`, the activity id is remembered —
+`aglog know` attributes lessons to it automatically.
