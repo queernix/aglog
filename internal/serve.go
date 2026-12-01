@@ -181,12 +181,15 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 	}))
 
 	mux.HandleFunc("GET /api/v1/review", auth(func(w http.ResponseWriter, r *http.Request) {
-		projects, sessions, activities, knowledge, concepts, err := FetchReviewDocs(c)
+		// Production path: the reference WOQL queries decide, the renderer
+		// presents (plan Task 18c) — the same decision rules the pinned
+		// AglogQuery document exposes to any implementation.
+		rf, err := BuildReviewFindings(c, time.Now().UTC(), daysOrDefault(r, 7))
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
 			return
 		}
-		writeJSON(w, BuildReviewFindings(projects, sessions, activities, knowledge, concepts, time.Now().UTC(), daysOrDefault(r, 7)))
+		writeJSON(w, rf)
 	}))
 
 	mux.HandleFunc("POST /api/v1/link", auth(func(w http.ResponseWriter, r *http.Request) {

@@ -10,9 +10,11 @@ import (
 
 // BuildReviewReport renders the markdown curation report from the structured
 // findings — the CLI view of the same computation the Desktop API serves.
+// Pure: it runs the in-memory findings producer + renderer over typed slices
+// (no server), so CLI output stays byte-identical.
 func BuildReviewReport(projects []Project, sessions []Session, activities []Activity,
 	knowledge []Knowledge, concepts []Concept, now time.Time, days int) string {
-	rf := BuildReviewFindings(projects, sessions, activities, knowledge, concepts, now, days)
+	rf := ReviewFromDocs(projects, sessions, activities, knowledge, concepts, now, days)
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Activity graph review — %s\n\n", now.Format("2006-01-02"))

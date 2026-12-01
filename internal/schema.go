@@ -1,8 +1,10 @@
 package internal
 
 // SchemaDocs is the canonical agentlog schema: the @context document (the
-// store_indices gate for automatic indexing) plus 7 classes, all UuidV7 keys
-// (caller-supplied @id allowed; server mints time-ordered ids when omitted).
+// store_indices gate for automatic indexing) plus 8 classes — 7 UuidV7-keyed
+// document classes (caller-supplied @id allowed; server mints time-ordered
+// ids when omitted) and the Lexical-keyed AglogQuery class for pinned
+// reference queries.
 // Required Set properties must be present on insert (empty array is legal).
 //
 // Search (TerminusDB 12.1 vectorlink): the @context carries
@@ -82,5 +84,23 @@ func SchemaDocs() []map[string]any {
 			"path": "xsd:string",
 			"kind": opt("xsd:string"),
 			"at":   "xsd:dateTime"},
+
+		// AglogQuery pins versioned reference WOQL queries (plan Task 18c):
+		// the decision rules of the review computation exist exactly once as
+		// a committed query document, so any implementation can execute them
+		// and callers can pin a commit for repeatable reads. The Lexical key
+		// over name gives stable ids (AglogQuery/<name>). The ast property
+		// holds the SERIALIZED JSON of the parametric query bundle — a plain
+		// string, not sys:JSONDocument: schema-typed classes store raw JSON
+		// only via the sys:JSON escape hatch (id/JSON-LD escaping rules),
+		// while a string round-trips verbatim through the document API and
+		// stays diffable; robustness beats cleverness here. The repo embeds
+		// the same AST (findings.go) and stays the source of truth — the
+		// stored document is the pinned copy for other implementations.
+		{"@type": "Class", "@id": "AglogQuery",
+			"@key":    map[string]any{"@type": "Lexical", "@fields": []string{"name"}},
+			"name":    "xsd:string",
+			"version": "xsd:integer",
+			"ast":     "xsd:string"},
 	}
 }

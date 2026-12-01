@@ -211,6 +211,58 @@ func TestClientWoqlHTTPError(t *testing.T) {
 	}
 }
 
+// TestClientWoqlAtPathShape pins the pinning plumbing wire contract with an
+// httptest stub: WoqlAt posts to /api/woql/{account}/{db}/{ref} for BOTH ref
+// forms — the branch form (local/branch/main) and the commit-addressed form
+// (local/commit/<id>, the time-travel read path from the WOQL howto).
+func TestClientWoqlAtPathShape(t *testing.T) {
+	var gotPaths []string
+	var gotBodies []map[string]any
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPaths = append(gotPaths, r.Method+" "+r.URL.Path)
+		b, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		if err := json.Unmarshal(b, &body); err != nil {
+			t.Errorf("request body not JSON: %v", err)
+		}
+		gotBodies = append(gotBodies, body)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"@type":"api:WoqlResponse","api:status":"api:success","bindings":[],"deletes":0,"inserts":0}`)
+	}))
+	defer ts.Close()
+	c := NewClient(Config{URL: ts.URL, User: "admin", Key: "root", Account: "admin", DB: "db1"})
+	query := map[string]any{"@type": "Triple",
+		"subject":   map[string]any{"@type": "NodeValue", "variable": "D"},
+		"predicate": map[string]any{"@type": "NodeValue", "node": "rdf:type"},
+		"object":    map[string]any{"@type": "NodeValue", "node": "@schema:Agent"}}
+
+	if _, err := c.WoqlAt(query, "local/branch/main"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.WoqlAt(query, "local/commit/9w8hk3y6rb8tjdy961ed3i536ntkqd8"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"POST /api/woql/admin/db1/local/branch/main",
+		"POST /api/woql/admin/db1/local/commit/9w8hk3y6rb8tjdy961ed3i536ntkqd8",
+	}
+	if !reflect.DeepEqual(gotPaths, want) {
+		t.Fatalf("paths: %v, want %v", gotPaths, want)
+	}
+	for _, body := range gotBodies {
+		if !reflect.DeepEqual(body["query"], query) {
+			t.Fatalf("query AST not carried verbatim in the query field: %v", body["query"])
+		}
+	}
+	// the plain Woql path is unchanged by the refactor
+	if _, err := c.Woql(query); err != nil {
+		t.Fatal(err)
+	}
+	if gotPaths[len(gotPaths)-1] != "POST /api/woql/admin/db1" {
+		t.Fatalf("plain Woql path changed: %v", gotPaths[len(gotPaths)-1])
+	}
+}
+
 // TestClientSearchRequestShape pins the /api/search wire contract with an
 // httptest stub: POST /api/search/{account}/{db}, JSON body {"q","mode",
 // "count","doc_type"}, hits decoded (id percent-decoded, distance kept).

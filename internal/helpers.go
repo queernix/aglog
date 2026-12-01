@@ -172,3 +172,27 @@ func EnsureArtifact(c *Client, path, kind string) (string, error) {
 	}
 	return id, nil
 }
+
+// EnsureAglogQuery pins a versioned reference query document idempotently
+// (plan Task 18c): AglogQuery/<name> is created when absent and replaced
+// when the stored version or AST differ from the caller's. The repo embeds
+// the AST (findings.go) and stays the source of truth — this upsert keeps
+// the stored copy current so other implementations can execute or pin it.
+func EnsureAglogQuery(c *Client, name string, version int, ast string) error {
+	id := "AglogQuery/" + name
+	doc, found, err := c.GetOne(id)
+	if err != nil {
+		return err
+	}
+	if found {
+		if v, ok := doc["version"].(float64); ok && int(v) == version && str(doc, "ast") == ast {
+			return nil // already pinned — idempotent
+		}
+	}
+	body := map[string]any{"@type": "AglogQuery", "@id": id, "name": name, "version": version, "ast": ast}
+	if found {
+		return c.Replace(body, "aglog", "ensure aglog query "+name)
+	}
+	_, err = c.Post([]map[string]any{body}, "aglog", "ensure aglog query "+name, false)
+	return err
+}

@@ -283,7 +283,20 @@ func (c *Client) ListSchema() ([]map[string]any, error) {
 // api:WoqlResponse envelope whose "bindings" array holds one object per
 // solution (node values as bare ids, literals as {"@type","@value"} pairs).
 func (c *Client) Woql(query map[string]any) ([]map[string]any, error) {
-	data, status, err := c.do("POST", "/api/woql/"+c.cfg.Account+"/"+c.cfg.DB, nil, map[string]any{"query": query})
+	return c.woqlPost("/api/woql/"+c.cfg.Account+"/"+c.cfg.DB, query)
+}
+
+// WoqlAt runs a WOQL query pinned to a commit-addressed or branch path —
+// the pinning plumbing for repeatable reads (WOQL howto: replace
+// local/branch/main with local/commit/<id> in the path). ref is the
+// branchspec tail: "local/branch/main" or "local/commit/<commit-id>".
+func (c *Client) WoqlAt(query map[string]any, ref string) ([]map[string]any, error) {
+	return c.woqlPost("/api/woql/"+c.cfg.Account+"/"+c.cfg.DB+"/"+ref, query)
+}
+
+// woqlPost issues one /api/woql request and decodes the bindings envelope.
+func (c *Client) woqlPost(path string, query map[string]any) ([]map[string]any, error) {
+	data, status, err := c.do("POST", path, nil, map[string]any{"query": query})
 	if err != nil {
 		return nil, err
 	}
@@ -318,6 +331,45 @@ func woqlAnd(conds ...map[string]any) map[string]any {
 }
 func woqlOr(conds ...map[string]any) map[string]any {
 	return map[string]any{"@type": "Or", "or": conds}
+}
+
+// woqlNot negates a subquery (WOQL class reference: Not succeeds when its
+// sub-query fails and provides no solution bindings — safe inside a
+// conjunction over already-bound variables).
+func woqlNot(query map[string]any) map[string]any {
+	return map[string]any{"@type": "Not", "query": query}
+}
+
+func woqlDataVar(v string) map[string]any { return map[string]any{"@type": "DataValue", "variable": v} }
+
+// woqlDataValue builds a DataValue constant with an explicit XSD type — the
+// typed form comparisons require (an untyped string never filters).
+func woqlDataValue(typ, value string) map[string]any {
+	return map[string]any{"@type": "DataValue", "data": map[string]any{"@type": typ, "@value": value}}
+}
+
+// woqlGte / woqlEquals build the comparison primitives (natural ordering on
+// typed values; Equals unifies, so it also binds variables to constants).
+func woqlGte(left, right map[string]any) map[string]any {
+	return map[string]any{"@type": "Gte", "left": left, "right": right}
+}
+func woqlEquals(left, right map[string]any) map[string]any {
+	return map[string]any{"@type": "Equals", "left": left, "right": right}
+}
+
+// woqlNodeString decodes a NodeValue binding (bare id string).
+func woqlNodeString(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+// woqlLiteralString decodes a literal binding ({"@type","@value"} pair).
+func woqlLiteralString(v any) string {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	return str(m, "@value")
 }
 
 // woqlDocBranch builds one document-type branch: every <class> document
