@@ -38,14 +38,14 @@ func setupCmdDB(t *testing.T) {
 
 func TestSessionStartEnd(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Xdmod Portal", "--summary", "test run"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Xdmod Portal", "--summary", "test run"}); err != nil {
 		t.Fatal(err)
 	}
 	st, found, err := ReadState()
 	if err != nil || !found {
 		t.Fatalf("state not written: %v %v", found, err)
 	}
-	if !strings.HasPrefix(st.SessionID, "Session/") || st.Agent != "hermes" || st.ProjectID != "Project/xdmod-portal" {
+	if !strings.HasPrefix(st.SessionID, "Session/") || st.Actor != "hermes" || st.ProjectID != "Project/xdmod-portal" {
 		t.Fatalf("bad state: %+v", st)
 	}
 	if err := CmdSession([]string{"end"}); err != nil {
@@ -65,14 +65,14 @@ func TestSessionStartEnd(t *testing.T) {
 		t.Fatal("ended_at not stamped")
 	}
 	// missing flags must fail
-	if err := CmdSession([]string{"start", "--agent", "hermes"}); err == nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes"}); err == nil {
 		t.Fatal("expected error for missing --project")
 	}
 }
 
 func TestEndedSessionGuardsLogAndKnow(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Ended Guard"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Ended Guard"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := CmdSession([]string{"end"}); err != nil {
@@ -97,7 +97,7 @@ func TestEndedSessionGuardsLogAndKnow(t *testing.T) {
 		t.Fatalf("ended session accumulated %d activities", len(acts))
 	}
 	// recovery: a fresh session start re-enables log
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Ended Guard Two"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Ended Guard Two"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := CmdLog([]string{"--kind", "document", "--summary", "new session works"}); err != nil {
@@ -134,7 +134,7 @@ func TestEnsureConceptKeepsOriginalLabel(t *testing.T) {
 
 func TestLogRejectsUnknownKind(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Kind Guard"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Kind Guard"}); err != nil {
 		t.Fatal(err)
 	}
 	c := NewClient(LoadConfig())
@@ -166,7 +166,7 @@ func TestLogRejectsUnknownKind(t *testing.T) {
 
 func TestLogCommand(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Slurm Stats"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Slurm Stats"}); err != nil {
 		t.Fatal(err)
 	}
 	err := CmdLog([]string{"--kind", "investigate", "--summary", "read sacct docs",
@@ -210,7 +210,7 @@ func TestLogCommand(t *testing.T) {
 
 func TestKnowCommand(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Cert Manager"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Cert Manager"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := CmdLog([]string{"--kind", "investigate", "--summary", "tested CEL validation"}); err != nil {
@@ -240,7 +240,7 @@ func TestKnowCommand(t *testing.T) {
 
 func TestLinkCommand(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Link Test"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Link Test"}); err != nil {
 		t.Fatal(err)
 	}
 	_ = CmdLog([]string{"--kind", "investigate", "--summary", "first"})
@@ -286,9 +286,9 @@ func TestLinkCommand(t *testing.T) {
 
 func TestCollectWorkstream(t *testing.T) {
 	setupCmdDB(t)
-	_ = CmdSession([]string{"start", "--agent", "hermes", "--project", "Scope One"})
+	_ = CmdSession([]string{"start", "--actor", "hermes", "--project", "Scope One"})
 	_ = CmdLog([]string{"--kind", "implement", "--summary", "in scope one"})
-	_ = CmdSession([]string{"start", "--agent", "hermes", "--project", "Scope Two"})
+	_ = CmdSession([]string{"start", "--actor", "hermes", "--project", "Scope Two"})
 	_ = CmdLog([]string{"--kind", "fix", "--summary", "in scope two"})
 
 	d, err := CollectWorkstream(NewClient(LoadConfig()), "Project/scope-one", 0)

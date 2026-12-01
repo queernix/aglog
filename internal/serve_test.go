@@ -19,7 +19,7 @@ import (
 
 func serveSetup(t *testing.T) *httptest.Server {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Serve Test"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Serve Test"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := CmdLog([]string{"--kind", "implement", "--summary", "built the api", "--mentions", "terminusdb"}); err != nil {
@@ -174,7 +174,7 @@ func TestSentinelErrors(t *testing.T) {
 	if !errors.Is(err, ErrPredicateNotAllowed) {
 		t.Fatal("unknown-predicate error must match ErrPredicateNotAllowed")
 	}
-	want := `unknown predicate "hates" (allowed: about, agent, discovered_in, mentions, parent, part_of, produced, project, related_to, repositories, repository, session, supersedes)`
+	want := `unknown predicate "hates" (allowed: about, actor, actors, discovered_in, mentions, parent, part_of, produced, project, related_to, repositories, repository, session, supersedes)`
 	if err.Error() != want {
 		t.Fatalf("message text must stay stable (fixture contract):\n got %q\nwant %q", err.Error(), want)
 	}
@@ -401,24 +401,27 @@ func writeFixturesTo(t *testing.T, dir string) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 	projects := []Project{parseProject(map[string]any{"@id": "Project/xdmod", "name": "xdmod",
 		"description": "portal", "repositories": []any{"Repository/aglog"}})}
-	sessions := []Session{parseSession(map[string]any{"@id": "Session/s1", "agent": "Agent/hermes",
+	sessions := []Session{parseSession(map[string]any{"@id": "Session/s1", "actor": "Actor/hermes",
 		"project": "Project/xdmod", "started_at": "2026-11-29T09:00:00Z", "summary": "debugging",
 		"repository": "Repository/aglog"}),
 		// s2 exercises the 13th link.rel (spec §3.2 amendment): the
 		// Session→Session delegation edge — s2 was parented by s1.
-		parseSession(map[string]any{"@id": "Session/s2", "agent": "Agent/hermes",
+		parseSession(map[string]any{"@id": "Session/s2", "actor": "Actor/hermes",
 			"project": "Project/xdmod", "started_at": "2026-11-29T12:00:00Z",
 			"summary": "serve tour subagent", "parent": "Session/s1"})}
 	activities := []Activity{
+		// Task 18g: every activity carries its actors set explicitly
+		// (actors = the session's primary actor by default).
 		parseActivity(map[string]any{"@id": "Activity/a1", "kind": "fix",
 			"summary": "fixed parser regex", "at": "2026-11-29T10:00:00Z", "session": "Session/s1",
-			"mentions": []any{"Concept/sacct"}, "produced": []any{}, "outcome": "ok"}),
+			"mentions": []any{"Concept/sacct"}, "produced": []any{}, "actors": []any{"Actor/hermes"},
+			"outcome": "ok"}),
 		// a2 exercises the produced/part_of/related_to edge family.
 		parseActivity(map[string]any{"@id": "Activity/a2", "kind": "implement",
 			"summary": "built csv export of usage", "at": "2026-11-29T11:00:00Z", "session": "Session/s1",
 			"part_of": "Activity/a1", "mentions": []any{},
 			"produced": []any{"Artifact/report-csv"}, "related_to": []any{"Activity/a1"},
-			"outcome": "ok"}),
+			"actors": []any{"Actor/hermes"}, "outcome": "ok"}),
 		// a3 is the outcome-less demo row (spec §8 amendment): clearly
 		// labeled residue, NO outcome — the corpus must exercise the 5th
 		// review kind, activity_without_outcome. It carries a mention so
@@ -426,7 +429,19 @@ func writeFixturesTo(t *testing.T, dir string) {
 		parseActivity(map[string]any{"@id": "Activity/a3", "kind": "verify",
 			"summary": "acceptance smoke: booted the serve tour (residue — no outcome recorded)",
 			"at":      "2026-11-29T12:30:00Z", "session": "Session/s2",
-			"mentions": []any{"Concept/sacct"}, "produced": []any{}, "related_to": []any{}}),
+			"mentions": []any{"Concept/sacct"}, "produced": []any{}, "related_to": []any{},
+			"actors": []any{"Actor/hermes"}}),
+		// a4 exercises the actor model (Task 18g): a DEVIATING activity —
+		// its actor is the human jamie, not the session primary hermes, so
+		// the graph payload carries the deviation edge (Activity--actors-->
+		// Actor/jamie). It carries an outcome AND a mention so review.json
+		// regenerates with unchanged findings (the 18f data-complete-corpus
+		// rule).
+		parseActivity(map[string]any{"@id": "Activity/a4", "kind": "decide",
+			"summary": "pair review of csv export with jamie (human co-author)",
+			"at":      "2026-11-29T13:00:00Z", "session": "Session/s1",
+			"mentions": []any{"Concept/sacct"}, "produced": []any{},
+			"actors": []any{"Actor/jamie"}, "outcome": "ok"}),
 	}
 	knowledge := []Knowledge{
 		parseKnowledge(map[string]any{"@id": "Knowledge/k1",
@@ -439,7 +454,12 @@ func writeFixturesTo(t *testing.T, dir string) {
 			"supersedes": "Knowledge/k1"}),
 	}
 	concepts := []Concept{parseConcept(map[string]any{"@id": "Concept/sacct", "label": "sacct"})}
-	agents := []Agent{parseAgent(map[string]any{"@id": "Agent/hermes", "name": "hermes"})}
+	// Task 18g: the corpus carries a human Actor alongside the AI primary —
+	// actor_type exercises the type vocabulary and the deviation edge.
+	actors := []Actor{
+		parseActor(map[string]any{"@id": "Actor/hermes", "name": "hermes", "actor_type": "agent"}),
+		parseActor(map[string]any{"@id": "Actor/jamie", "name": "jamie", "actor_type": "human"}),
+	}
 	// The Artifact completes the §3.2 node-type set (all 7).
 	artifacts := []Artifact{parseArtifact(map[string]any{"@id": "Artifact/report-csv",
 		"path": "report.csv", "kind": "report", "at": "2026-11-29T11:15:00Z",
@@ -477,7 +497,7 @@ func writeFixturesTo(t *testing.T, dir string) {
 
 	// Full §3.3 inventory.
 	write("meta.json", map[string]any{"product": "aglog", "version": aglogVersion, "api": 1, "database": "admin/agentlog", "up": true})
-	write("graph.json", BuildGraph(agents, projects, sessions, activities, knowledge, concepts, artifacts, repositories))
+	write("graph.json", BuildGraph(actors, projects, sessions, activities, knowledge, concepts, artifacts, repositories))
 	write("graph-empty.json", BuildGraph(nil, nil, nil, nil, nil, nil, nil, nil))
 	write("doc.json", map[string]any{"@type": "Concept", "@id": "Concept/sacct", "label": "sacct"})
 	write("projects.json", buildProjectsList(projects))

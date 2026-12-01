@@ -31,7 +31,8 @@ func CmdSession(args []string) error {
 
 func sessionStart(args []string) error {
 	fs := flag.NewFlagSet("session start", flag.ExitOnError)
-	agent := fs.String("agent", "", "agent name (required)")
+	actor := fs.String("actor", "", "actor name (required)")
+	actorType := fs.String("actor-type", "agent", "actor type: "+allowedActorTypes()+" (default agent)")
 	project := fs.String("project", "", "project name (required)")
 	projectDesc := fs.String("project-desc", "", "project description (applied only at creation)")
 	summary := fs.String("summary", "", "what this session will do")
@@ -44,12 +45,17 @@ func sessionStart(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if *agent == "" || *project == "" {
-		return errors.New("session start requires --agent and --project")
+	if *actor == "" || *project == "" {
+		return errors.New("session start requires --actor and --project")
+	}
+	// --actor-type whitelist, the --outcome pattern: fail BEFORE the DB so
+	// no partial state is recorded (Task 18g).
+	if !actorTypeAllowed(*actorType) {
+		return fmt.Errorf("unknown actor_type %q (allowed: %s)", *actorType, allowedActorTypes())
 	}
 
 	c := NewClient(LoadConfig())
-	agentID, err := EnsureAgent(c, *agent)
+	actorID, err := EnsureActor(c, *actor, *actorType)
 	if err != nil {
 		return err
 	}
@@ -88,7 +94,7 @@ func sessionStart(args []string) error {
 
 	doc := map[string]any{
 		"@type":      "Session",
-		"agent":      agentID,
+		"actor":      actorID,
 		"project":    projectID,
 		"started_at": nowUTC(),
 		"cwd":        mustGetwd(),
@@ -108,14 +114,14 @@ func sessionStart(args []string) error {
 	if parentID != "" {
 		doc["parent"] = parentID
 	}
-	ids, err := c.Post([]map[string]any{doc}, *agent, "session start: "+*project, false)
+	ids, err := c.Post([]map[string]any{doc}, *actor, "session start: "+*project, false)
 	if err != nil {
 		return err
 	}
 	if len(ids) == 0 {
 		return errors.New("session start: server returned no document ids")
 	}
-	if err := WriteState(State{SessionID: ids[0], Agent: *agent, Project: *project, ProjectID: projectID}); err != nil {
+	if err := WriteState(State{SessionID: ids[0], Actor: *actor, Project: *project, ProjectID: projectID}); err != nil {
 		return err
 	}
 	fmt.Println(ids[0])
@@ -143,7 +149,7 @@ func sessionEnd(args []string) error {
 		return fmt.Errorf("session %s not found in db", st.SessionID)
 	}
 	doc["ended_at"] = nowUTC()
-	if err := c.Replace(doc, st.Agent, "session end"); err != nil {
+	if err := c.Replace(doc, st.Actor, "session end"); err != nil {
 		return err
 	}
 	// Keep the state file but mark the session ended so a later

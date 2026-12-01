@@ -33,8 +33,8 @@ func TestSchemaRepositoryClassDocs(t *testing.T) {
 			classes++
 		}
 	}
-	if classes != 9 {
-		t.Fatalf("schema must carry 9 classes, got %d", classes)
+	if classes != 10 {
+		t.Fatalf("schema must carry 10 classes, got %d", classes)
 	}
 
 	repo := findClass(t, docs, "Repository")
@@ -113,8 +113,8 @@ func TestSchemaRepositoryApplyLive(t *testing.T) {
 			n++
 		}
 	}
-	if n != 9 {
-		t.Fatalf("live schema must have 9 classes, got %d", n)
+	if n != 10 {
+		t.Fatalf("live schema must have 10 classes, got %d", n)
 	}
 	var repo map[string]any
 	for _, d := range classes {
@@ -133,9 +133,9 @@ func TestSchemaRepositoryApplyLive(t *testing.T) {
 	// optionality: pre-18e-shaped documents (no repositories/repository
 	// fields) must still be valid inserts under the new schema.
 	if _, err := c.Post([]map[string]any{
-		{"@type": "Agent", "@id": "Agent/hermes", "name": "hermes"},
+		{"@type": "Actor", "@id": "Actor/hermes", "name": "hermes", "actor_type": "agent"},
 		{"@type": "Project", "@id": "Project/legacy", "name": "legacy"},
-		{"@type": "Session", "@id": "Session/legacy", "agent": "Agent/hermes",
+		{"@type": "Session", "@id": "Session/legacy", "actor": "Actor/hermes",
 			"project": "Project/legacy", "started_at": "2026-12-01T10:00:00Z"},
 		{"@type": "Artifact", "@id": "Artifact/legacy", "path": "old.csv", "at": "2026-12-01T10:00:00Z"},
 	}, "tester", "legacy shapes", false); err != nil {
@@ -162,7 +162,7 @@ func TestSchemaRepositoryApplyLive(t *testing.T) {
 // (no repository key on the session).
 func TestSessionStartRepo(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Repo Session",
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Repo Session",
 		"--repo", "aglog", "--repo-remote", "https://example.com/aglog.git",
 		"--repo-path", "/Volumes/Development/hermes-rw/aglog"}); err != nil {
 		t.Fatal(err)
@@ -190,7 +190,7 @@ func TestSessionStartRepo(t *testing.T) {
 
 	// a second session WITHOUT the flags: current behavior unchanged —
 	// no repository key on the session, no error.
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Repo Session Two"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Repo Session Two"}); err != nil {
 		t.Fatal(err)
 	}
 	st2, _, _ := ReadState()
@@ -208,7 +208,7 @@ func TestSessionStartRepo(t *testing.T) {
 // logging without --repo leaves artifact docs untouched.
 func TestLogRepo(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Repo Log"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Repo Log"}); err != nil {
 		t.Fatal(err)
 	}
 	c := NewClient(LoadConfig())

@@ -1,9 +1,14 @@
 {
   "nodes": [
     {
-      "id": "Agent/hermes",
-      "type": "Agent",
+      "id": "Actor/hermes",
+      "type": "Actor",
       "label": "hermes"
+    },
+    {
+      "id": "Actor/jamie",
+      "type": "Actor",
+      "label": "jamie"
     },
     {
       "id": "Project/xdmod",
@@ -36,6 +41,11 @@
       "label": "verify: acceptance smoke: booted the serve tour (re…"
     },
     {
+      "id": "Activity/a4",
+      "type": "Activity",
+      "label": "decide: pair review of csv export with jamie (human…"
+    },
+    {
       "id": "Knowledge/k1",
       "type": "Knowledge",
       "label": "ElapsedRaw is seconds"
@@ -64,8 +74,8 @@
   "links": [
     {
       "source": "Session/s1",
-      "target": "Agent/hermes",
-      "rel": "agent"
+      "target": "Actor/hermes",
+      "rel": "actor"
     },
     {
       "source": "Session/s1",
@@ -79,8 +89,8 @@
     },
     {
       "source": "Session/s2",
-      "target": "Agent/hermes",
-      "rel": "agent"
+      "target": "Actor/hermes",
+      "rel": "actor"
     },
     {
       "source": "Session/s2",
@@ -131,6 +141,21 @@
       "source": "Activity/a3",
       "target": "Concept/sacct",
       "rel": "mentions"
+    },
+    {
+      "source": "Activity/a4",
+      "target": "Session/s1",
+      "rel": "session"
+    },
+    {
+      "source": "Activity/a4",
+      "target": "Concept/sacct",
+      "rel": "mentions"
+    },
+    {
+      "source": "Activity/a4",
+      "target": "Actor/jamie",
+      "rel": "actors"
     },
     {
       "source": "Knowledge/k1",

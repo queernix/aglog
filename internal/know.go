@@ -39,9 +39,9 @@ func CmdKnow(args []string) error {
 	if found && st.Ended {
 		return errEndedSession(st.SessionID)
 	}
-	agent := st.Agent
-	if agent == "" {
-		agent = "aglog"
+	actor := st.Actor
+	if actor == "" {
+		actor = "aglog"
 	}
 
 	c := NewClient(LoadConfig())
@@ -74,7 +74,7 @@ func CmdKnow(args []string) error {
 		doc["discovered_in"] = disc
 	}
 
-	ids, err := c.Post([]map[string]any{doc}, agent, "know: "+truncate(statement, 80), false)
+	ids, err := c.Post([]map[string]any{doc}, actor, "know: "+truncate(statement, 80), false)
 	if err != nil {
 		return err
 	}

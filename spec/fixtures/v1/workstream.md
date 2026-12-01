@@ -1,14 +1,14 @@
 # Workstream: xdmod
 _portal_
 
-_2 session(s), 3 activities, 2 lesson(s) — generated 2026-11-30T12:00:00Z
+_2 session(s), 4 activities, 2 lesson(s) — generated 2026-11-30T12:00:00Z
 
 ## Sessions
 
-| Started | Agent | Summary |
+| Started | Actor | Summary |
 |---|---|---|
-| 2026-11-29T09:00:00Z | Agent/hermes | debugging |
-| 2026-11-29T12:00:00Z | Agent/hermes | serve tour subagent |
+| 2026-11-29T09:00:00Z | Actor/hermes | debugging |
+| 2026-11-29T12:00:00Z | Actor/hermes | serve tour subagent |
 
 ## Timeline
 
@@ -23,6 +23,10 @@ _2 session(s), 3 activities, 2 lesson(s) — generated 2026-11-30T12:00:00Z
 ### 2026-11-29T12:30 — verify: acceptance smoke: booted the serve tour (residue — no outcome recorded)
 - mentions: Concept/sacct
 - id: Activity/a3
+
+### 2026-11-29T13:00 — decide: pair review of csv export with jamie (human co-author)
+- mentions: Concept/sacct
+- id: Activity/a4
 
 ## Knowledge
 

@@ -34,7 +34,7 @@ func nullIDsStub(t *testing.T) {
 func TestSessionStartMalformedPostIDs(t *testing.T) {
 	nullIDsStub(t)
 	chdirTemp(t)
-	err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Malformed"})
+	err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Malformed"})
 	if err == nil {
 		t.Fatal("session start with a malformed 200 response must return an error, got nil")
 	}
@@ -90,7 +90,7 @@ func TestClientTrailingSlashBaseURL(t *testing.T) {
 
 func TestWriteStateAtomicContract(t *testing.T) {
 	dir := chdirTemp(t)
-	st := State{SessionID: "Session/abc", Agent: "hermes", Project: "xdmod", ProjectID: "Project/xdmod"}
+	st := State{SessionID: "Session/abc", Actor: "hermes", Project: "xdmod", ProjectID: "Project/xdmod"}
 	if err := WriteState(st); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestWriteStatePreservesStateOnWriteFailure(t *testing.T) {
 		t.Skip("root ignores directory permissions; failure mode not reproducible")
 	}
 	dir := chdirTemp(t)
-	if err := WriteState(State{SessionID: "Session/old", Agent: "a", Project: "p", ProjectID: "Project/p"}); err != nil {
+	if err := WriteState(State{SessionID: "Session/old", Actor: "a", Project: "p", ProjectID: "Project/p"}); err != nil {
 		t.Fatal(err)
 	}
 	// A read-only directory makes creating the replacement file impossible
@@ -126,7 +126,7 @@ func TestWriteStatePreservesStateOnWriteFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	err := WriteState(State{SessionID: "Session/new", Agent: "a", Project: "p", ProjectID: "Project/p"})
+	err := WriteState(State{SessionID: "Session/new", Actor: "a", Project: "p", ProjectID: "Project/p"})
 	if err == nil {
 		t.Fatal("WriteState must fail when the replacement file cannot be created")
 	}
@@ -153,8 +153,10 @@ func TestLogPayloadUnsetArtifactsSerializeAsEmptyArray(t *testing.T) {
 			_, _ = w.Write([]byte(`["Activity/x"]`))
 			return
 		}
+		// The default actors resolution fetches the session document
+		// (Task 18g): serve the --session override target.
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("[]"))
+		_, _ = w.Write([]byte(`[{"@type":"Session","@id":"Session/x","actor":"Actor/hermes","started_at":"2026-12-01T00:00:00Z"}]`))
 	}))
 	t.Cleanup(ts.Close)
 	t.Setenv("AGLOG_URL", ts.URL)

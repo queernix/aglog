@@ -24,8 +24,8 @@ func TestSchemaTelemetryFields(t *testing.T) {
 			classes++
 		}
 	}
-	if classes != 9 {
-		t.Fatalf("schema must carry 9 classes (no new classes — only fields), got %d", classes)
+	if classes != 10 {
+		t.Fatalf("schema must carry 10 classes, got %d", classes)
 	}
 	sess := findClass(t, docs, "Session")
 	if got := sess["model"]; !isOptional(got, "xsd:string") {
@@ -50,7 +50,7 @@ func TestSchemaTelemetryFields(t *testing.T) {
 // --- Typed model round-trips ---
 
 func TestSessionTelemetryRoundTrip(t *testing.T) {
-	s := parseSession(map[string]any{"@id": "Session/s1", "agent": "Agent/hermes",
+	s := parseSession(map[string]any{"@id": "Session/s1", "actor": "Actor/hermes",
 		"model": "gpt-5.3", "provider": "litellm", "parent": "Session/s0"})
 	if s.Model() != "gpt-5.3" || s.Provider() != "litellm" || s.ParentID() != "Session/s0" {
 		t.Fatalf("parse lost telemetry fields: %+v", s)
@@ -60,7 +60,7 @@ func TestSessionTelemetryRoundTrip(t *testing.T) {
 		t.Fatalf("Raw round-trip lost telemetry fields: %v", raw)
 	}
 	// empty optionals stay absent from Raw (same contract as every other field)
-	bare := parseSession(map[string]any{"@id": "Session/s2", "agent": "Agent/hermes"})
+	bare := parseSession(map[string]any{"@id": "Session/s2", "actor": "Actor/hermes"})
 	for _, k := range []string{"model", "provider", "parent"} {
 		if _, ok := bare.Raw()[k]; ok {
 			t.Fatalf("empty optional %q leaked into Raw()", k)
@@ -119,9 +119,9 @@ func TestSchemaTelemetryApplyLive(t *testing.T) {
 	}
 	// legacy-shaped documents (no model/provider/parent/outcome/commit)
 	if _, err := c.Post([]map[string]any{
-		{"@type": "Agent", "@id": "Agent/hermes", "name": "hermes"},
+		{"@type": "Actor", "@id": "Actor/hermes", "name": "hermes", "actor_type": "agent"},
 		{"@type": "Project", "@id": "Project/legacy", "name": "legacy"},
-		{"@type": "Session", "@id": "Session/legacy", "agent": "Agent/hermes",
+		{"@type": "Session", "@id": "Session/legacy", "actor": "Actor/hermes",
 			"project": "Project/legacy", "started_at": "2026-12-01T10:00:00Z"},
 		{"@type": "Activity", "@id": "Activity/legacy", "kind": "fix", "summary": "s",
 			"at": "2026-12-01T10:00:00Z", "session": "Session/legacy",
@@ -132,7 +132,7 @@ func TestSchemaTelemetryApplyLive(t *testing.T) {
 	}
 	// the new optional fields accept values, parent edge included
 	if _, err := c.Post([]map[string]any{
-		{"@type": "Session", "@id": "Session/child", "agent": "Agent/hermes",
+		{"@type": "Session", "@id": "Session/child", "actor": "Actor/hermes",
 			"project": "Project/legacy", "model": "gpt-5.3", "provider": "litellm",
 			"parent": "Session/legacy", "started_at": "2026-12-01T11:00:00Z"},
 		{"@type": "Activity", "@id": "Activity/outcomed", "kind": "verify", "summary": "s",
@@ -155,7 +155,7 @@ func TestSchemaTelemetryApplyLive(t *testing.T) {
 func TestSessionStartTelemetry(t *testing.T) {
 	setupCmdDB(t)
 	c := NewClient(LoadConfig())
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Telemetry One",
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Telemetry One",
 		"--model", "gpt-5.3", "--provider", "litellm"}); err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestSessionStartTelemetry(t *testing.T) {
 
 	// BARE parent id (no Session/ prefix) resolves to the Session/ edge
 	bare := strings.TrimPrefix(st.SessionID, "Session/")
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Telemetry Two",
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Telemetry Two",
 		"--parent-session", bare}); err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestSessionStartTelemetry(t *testing.T) {
 	}
 
 	// prefixed id is accepted too
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Telemetry Three",
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Telemetry Three",
 		"--parent-session", st.SessionID}); err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +196,7 @@ func TestSessionStartTelemetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = CmdSession([]string{"start", "--agent", "hermes", "--project", "Telemetry Four",
+	err = CmdSession([]string{"start", "--actor", "hermes", "--project", "Telemetry Four",
 		"--parent-session", "Session/does-not-exist"})
 	if !errors.Is(err, ErrNotFound) || err.Error() != "session Session/does-not-exist not found" {
 		t.Fatalf("parent-not-found must be the standard not-found shape, got: %v", err)
@@ -210,7 +210,7 @@ func TestSessionStartTelemetry(t *testing.T) {
 	}
 
 	// absent flags = unchanged behavior: no model/provider/parent keys
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Telemetry Five"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Telemetry Five"}); err != nil {
 		t.Fatal(err)
 	}
 	st5, _, _ := ReadState()
@@ -226,7 +226,7 @@ func TestSessionStartTelemetry(t *testing.T) {
 
 func TestLogOutcome(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Outcome Test"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Outcome Test"}); err != nil {
 		t.Fatal(err)
 	}
 	c := NewClient(LoadConfig())
@@ -275,7 +275,7 @@ func TestLogOutcome(t *testing.T) {
 
 func TestLogCommit(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Commit Pin"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Commit Pin"}); err != nil {
 		t.Fatal(err)
 	}
 	c := NewClient(LoadConfig())

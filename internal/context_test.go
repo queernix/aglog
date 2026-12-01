@@ -72,7 +72,7 @@ func captureStdout(t *testing.T, fn func()) string {
 // must parse; zero or two positionals must still be a usage error.
 func TestContextPositionalThenFlag(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Context Flag Order"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Context Flag Order"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := CmdKnow([]string{"TerminusDB serves the agent log on 6363", "--about", "terminusdb"}); err != nil {
@@ -372,7 +372,7 @@ func TestContextDocsFallbackOnEmptySearch(t *testing.T) {
 // stack this test self-skips — TestContextSearchPathLive is the inverse.
 func TestContextSearchFallbackLive(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Context Search Fallback"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Context Search Fallback"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := CmdKnow([]string{"TerminusDB serves the agent log on 6363", "--about", "terminusdb"}); err != nil {
@@ -405,7 +405,7 @@ func TestContextSearchFallbackLive(t *testing.T) {
 // unavailable (the fallback test covers that stack).
 func TestContextSearchPathLive(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Context Search Live"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Context Search Live"}); err != nil {
 		t.Fatal(err)
 	}
 	const seeded = "The harbor bridge closes during severe storms for safety"

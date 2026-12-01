@@ -14,7 +14,7 @@ Requirements use RFC 2119 keywords (MUST / SHOULD / MAY).
 The Aglog desktop application is the human-facing inspector for the agent activity knowledge graph maintained by the `aglog` CLI in TerminusDB (see the aglog implementation plan). It replaces the previously planned embedded web inspector with a native app per platform.
 
 **It does:**
-- Browse the graph: nodes (Agent, Project, Session, Activity, Knowledge, Concept, Artifact, Repository), edges, and time windows.
+- Browse the graph: nodes (Actor, Project, Session, Activity, Knowledge, Concept, Artifact, Repository), edges, and time windows.
 - Browse a project's timeline (sessions, chronological activities, knowledge) and export it as a workstream markdown document.
 - Surface the deterministic curation report (`aglog review`) as structured, actionable findings, and apply graph edges (link/unlink-level writes) with confirmation.
 - Search across activities and knowledge.
@@ -62,7 +62,7 @@ The Aglog desktop application is the human-facing inspector for the agent activi
 
 ### 3.2 Endpoints
 
-All timestamps are RFC 3339 UTC (`2026-11-30T14:22:33Z`). Document ids are aglog ids (`Concept/cert-manager`). Document field names are exactly the aglog schema property names (`kind`, `summary`, `at`, `session`, `mentions`, `produced`, `related_to`, `part_of`, `statement`, `detail`, `discovered_in`, `about`, `supersedes`, `label`, `path`, `name`, `description`, `status`, `started_at`, `ended_at`, `cwd`, `agent`, `project`, `remote`, `repository`, `repositories`, `model`, `provider`, `parent`, `outcome`, `commit`). Required Set-valued fields always appear as arrays (possibly empty).
+All timestamps are RFC 3339 UTC (`2026-11-30T14:22:33Z`). Document ids are aglog ids (`Concept/cert-manager`). Document field names are exactly the aglog schema property names (`kind`, `summary`, `at`, `session`, `mentions`, `produced`, `related_to`, `part_of`, `statement`, `detail`, `discovered_in`, `about`, `supersedes`, `label`, `path`, `name`, `description`, `status`, `started_at`, `ended_at`, `cwd`, `actor`, `actors`, `actor_type`, `project`, `remote`, `repository`, `repositories`, `model`, `provider`, `parent`, `outcome`, `commit`). Required Set-valued fields always appear as arrays (possibly empty); the `actors` set is never empty (every activity is attributed at write time).
 
 **Parameter defaults (normative):**
 
@@ -96,9 +96,10 @@ Node-link graph. `days=0` (default) = all time; `N>0` limits Activity/Knowledge 
   "links": [ { "source": "Activity/0198…", "target": "Concept/sacct", "rel": "mentions" } ]
 }
 ```
-- `node.type` ∈ {`Agent`, `Project`, `Session`, `Activity`, `Knowledge`, `Concept`, `Artifact`, `Repository`} (normative set).
-- `link.rel` ∈ {`agent`, `project`, `session`, `part_of`, `mentions`, `produced`, `related_to`, `discovered_in`, `about`, `supersedes`, `repository`, `repositories`, `parent`} (normative set).
+- `node.type` ∈ {`Actor`, `Project`, `Session`, `Activity`, `Knowledge`, `Concept`, `Artifact`, `Repository`} (normative set).
+- `link.rel` ∈ {`actor`, `project`, `session`, `part_of`, `mentions`, `produced`, `related_to`, `discovered_in`, `about`, `supersedes`, `repository`, `repositories`, `parent`, `actors`} (normative set).
 - Edge direction = triple direction: source is the subject, target the object.
+- **Deviation-edge rule (activity attribution):** every Activity carries an `actors` set, but activity→actor links render ONLY for actors that deviate from the session's primary actor (`session.actor`). An activity attributed solely to its session primary emits NO `actors` link; clients MUST NOT treat the absence of an `actors` link as "unattributed" (the activity document's `actors` field is the ground truth).
 - **Days-window tolerance:** the `days` window applies per-document (Activity/Knowledge by `at`); payloads MAY contain knowledge whose `discovered_in` activity falls outside the window (`/timeline`) and links whose other endpoint is not in the node set (`/graph`). Clients MUST tolerate both (skip dangling callouts/links; no error).
 
 #### `GET /api/v1/doc?id=<id>`
@@ -157,7 +158,7 @@ Response (200):
 ```json
 { "result": "linked" }
 ```
-`result` ∈ {`linked`, `already_linked`} (Set predicates dedupe and return `already_linked`). Validation errors use 400 + `predicate_not_allowed` for predicates outside the whitelist, 404 + `not_found` when subject/object do not exist. Predicate whitelist and Set-vs-single semantics are identical to the CLI (`mentions`, `produced`, `related_to`, `about`, `repositories` are Sets; `part_of`, `supersedes`, `discovered_in`, `project`, `session`, `agent`, `parent`, `repository` are single-valued) — one implementation in Go, used by both.
+`result` ∈ {`linked`, `already_linked`} (Set predicates dedupe and return `already_linked`). Validation errors use 400 + `predicate_not_allowed` for predicates outside the whitelist, 404 + `not_found` when subject/object do not exist. Predicate whitelist and Set-vs-single semantics are identical to the CLI (`mentions`, `produced`, `related_to`, `about`, `repositories`, `actors` are Sets; `part_of`, `supersedes`, `discovered_in`, `project`, `session`, `actor`, `parent`, `repository` are single-valued) — one implementation in Go, used by both.
 
 ### 3.3 Conformance fixtures
 
@@ -201,7 +202,7 @@ Each FR is an acceptance-testable behavior. "Selection" below means the primary 
 - **FR-7 Graph search.** Search matches node label/id (case-insensitive substring); matches stay highlighted, non-matches dim. Search scope is the current filtered graph; it does not re-query.
 
 ### Timeline view
-- **FR-8 Project timeline.** Given a selected project: sessions, then activities in chronological order (kind + summary + time + agent), with the activity's mentions/produced as chips; knowledge callouts inline where `discovered_in` matches an activity.
+- **FR-8 Project timeline.** Given a selected project: sessions, then activities in chronological order (kind + summary + time + actor), with the activity's mentions/produced as chips; knowledge callouts inline where `discovered_in` matches an activity.
 - **FR-9 Activity cadence chart.** A histogram of activity counts per day over the selected window (client-rendered from `/timeline` data).
 - **FR-10 Workstream export.** A command exports the project workstream to a `.md` file via a platform save dialog, using the server's `/workstream` bytes verbatim (filename suggestion: `workstream-<project-slug>.md`).
 
@@ -344,6 +345,7 @@ Both MUST consume `spec/fixtures/v1` in client tests and pass the same behaviora
 - 2026-12-01 (1.0 draft, pre-release): §3.2 — `/api/v1/graph` gains `Repository` as an 8th `node.type`, with new `link.rel`s `repositories` (Project→Repository) and `repository` (Session→Repository, Artifact→Repository); document field enumeration gains `remote`, `repository`, `repositories`. `Repository` nodes are not subject to the `project` filter (like Agent/Concept/Artifact, they are global workspace context). User-approved additive change while no clients have shipped; fixtures `graph.json` and `timeline.json` regenerated in the same commit; no `/api/v2` bump required.
 - 2026-12-01 (1.0 draft, pre-release): `/api/v1/link` (and CLI `aglog link`) predicate whitelist widened to cover the full schema edge surface: `repositories` joins the Set predicates; `parent` and `repository` join the single-valued predicates (dogfood-discovered curation gap — post-hoc parent/repository edges were uncuratable). `error-predicate-not-allowed` fixture regenerated with the widened allowed-list message in the same commit; additive, no shape change.
 - 2026-12-01 (1.0 draft, pre-release): **pre-client-phase catch-up amendment** (Task 18f's wire-visible changes had skipped the §8 process; user-approved after independent review): review `kind` enumeration gains `activity_without_outcome` (5 kinds); document field enumeration gains `model`, `provider`, `parent`, `outcome`, `commit`; `parent` joins the graph `link.rel` set (13 rels — Session→Session delegation topology renders in the graph view; user-approved); days-window dangling-reference tolerance clause (clients MUST tolerate out-of-window `discovered_in` targets and links with absent endpoints); 1 MiB body cap stated; FR-18 gains GUI-PATH fallback probing; new FR-21 (research telemetry inspectable + raw-JSON exportable in the inspector, deliberately absent from default views — user decision); four stale "7 node types" spots corrected to 8 (§1, FR-6, §5, §6.2). Fixture corpus grows one outcome-less activity (exercising the 5th review kind) and a parent session edge (exercising the 13th rel); fixtures regenerated in the same commit.
+- 2026-12-01 (1.0 draft, pre-release): **actor model** (Task 18g, user addition — lab-notebook generalization; nothing published, so wire changes are clean breaks): `node.type` `Agent` → `Actor`; `link.rel` `agent` → `actor` and new `actors` (14 rels); document field enumeration `agent` → `actor` + gains `actors`, `actor_type`; §3.2 gains the deviation-edge rule (activity→actor links render only on deviation from the session primary; `/link` whitelist `agent` → `actor`, `actors` joins the Sets); FR-8 timeline column `agent` → `actor`. Schema: `Actor` class with required `actor_type` (human|agent|automation), `Session.actor` (required), `Activity.actors` Set<Actor> — delivered by the `aglog migrate` framework (native `/api/migration`, migrations 001–002). Fixture corpus gains a human `Actor` and one deviating activity carrying `outcome` (findings unchanged; counts regenerate); `graph.json`, `timeline.json`, `workstream.md`, `review.json` and `error-predicate-not-allowed.json` regenerated in the same commit.
 
 ## 9. References
 

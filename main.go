@@ -10,11 +10,14 @@ import (
 const usageText = `aglog — agent activity knowledge graph (TerminusDB)
 
 Usage:
-  aglog init                                     create db + apply schema (idempotent)
-  aglog session start --agent A --project P [flags]
+  aglog init                                     create db + apply schema (idempotent; refuses pre-actor schemas)
+  aglog migrate list                             registry vs applied migrations
+  aglog migrate <id> [--dry-run]                 apply (or preview) one schema migration
+  aglog session start --actor A --project P [flags]
   aglog session end
   aglog log --kind K --summary S [--detail F|-] [--mentions a,b] [--artifacts p,...]
             [--related-to id,...] [--part-of id] [--session id]
+            [--actor name[:type]] (repeatable)
   aglog know "statement" [--about a,b] [--detail F|-] [--supersedes id] [--in id]
   aglog link <subject-id> <predicate> <object-id>
   aglog context "query" [--count N]
@@ -38,6 +41,8 @@ func main() {
 	switch os.Args[1] {
 	case "init":
 		err = internal.CmdInit(os.Args[2:])
+	case "migrate":
+		err = internal.CmdMigrate(os.Args[2:])
 	case "session":
 		err = internal.CmdSession(os.Args[2:])
 	case "log":

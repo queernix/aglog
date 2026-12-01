@@ -1,10 +1,19 @@
 package internal
 
 // SchemaDocs is the canonical agentlog schema: the @context document (the
-// store_indices gate for automatic indexing) plus 9 classes — 7 UuidV7-keyed
+// store_indices gate for automatic indexing) plus 10 classes — 8 UuidV7-keyed
 // document classes (caller-supplied @id allowed; server mints time-ordered
-// ids when omitted) and the Lexical-keyed AglogQuery and Repository classes.
-// Required Set properties must be present on insert (empty array is legal).
+// ids when omitted) and the Lexical-keyed AglogQuery, Repository and
+// MigrationRecord classes. Required Set properties must be present on insert
+// (empty array is legal).
+//
+// Actor (Task 18g): the Agent class renamed + generalized. Actor.actor_type
+// is a PLAIN REQUIRED xsd:string — exactly the property shape the native
+// migration (CreateClassProperty with default "agent") produces; the schema
+// default itself lives in engine metadata, not the class doc, so a document
+// PUT of this doc is the identical schema either way. The CLI always writes
+// actor_type explicitly (provenance is never written by omission); the
+// schema-level default only covers documents migrated from Agent.
 //
 // Search (TerminusDB 12.1 vectorlink): the @context carries
 // @metadata.terminusdb.options ["store_indices"], and each searchable class
@@ -29,12 +38,14 @@ func SchemaDocs() []map[string]any {
 			"@base":   "terminusdb:///data/",
 			"@schema": "terminusdb:///schema#",
 			"@metadata": map[string]any{
-				"terminusdb": map[string]any{"options": []string{"store_indices"}},
-			}},
+				"terminusdb": map[string]any{"options": []string{"store_indices"}}}},
 
-		{"@type": "Class", "@id": "Agent", "@key": key,
+		{"@type": "Class", "@id": "Actor", "@key": key,
 			"name":        "xsd:string",
-			"description": opt("xsd:string")},
+			"description": opt("xsd:string"),
+			// human|agent|automation — CLI-whitelisted; required so
+			// provenance can never be written by omission.
+			"actor_type": "xsd:string"},
 
 		{"@type": "Class", "@id": "Project", "@key": key,
 			// repositories: plain Set — 12.1.0-rc3 rejects Optional(Set)
@@ -47,7 +58,10 @@ func SchemaDocs() []map[string]any {
 			"repositories": set("Repository")},
 
 		{"@type": "Class", "@id": "Session", "@key": key,
-			"agent":      "Agent",
+			// The session's primary actor (Task 18g: renamed from agent) +
+			// telemetry anchor: actor+model+provider describe the primary
+			// actor's run.
+			"actor":      "Actor",
 			"project":    opt("Project"),
 			"repository": opt("Repository"),
 			"started_at": opt("xsd:dateTime"),
@@ -74,6 +88,10 @@ func SchemaDocs() []map[string]any {
 			// Structured outcome (Task 18f): ok|failed|blocked — the
 			// queryable success/failure record (CLI-whitelisted).
 			"outcome": opt("xsd:string"),
+			// Activity-level attribution (Task 18g): who did this specific
+			// piece of work. Plain Set (insert-optional on rc3, but the
+			// CLI always writes it explicitly — never empty).
+			"actors": set("Actor"),
 			"@metadata": embedding(
 				"query($id: ID){ Activity(id: $id) { summary detail } }",
 				"{{summary}}. {{detail}}")},
@@ -129,5 +147,19 @@ func SchemaDocs() []map[string]any {
 			"name":    "xsd:string",
 			"version": "xsd:integer",
 			"ast":     "xsd:string"},
+
+		// MigrationRecord is the aglog-level migration ledger (Task 18g):
+		// one document per applied migration, Lexical-keyed on id so records
+		// address as MigrationRecord/<id>. It is the convergence ground
+		// truth between a fresh init (which seeds the registry's records —
+		// fresh DBs carry no migration commits) and a migrated database, so
+		// init ≡ migrate-to-head is checkable. The FIRST migration
+		// bootstraps this class; the engine's ValidCommit migration field
+		// remains the native ledger.
+		{"@type": "Class", "@id": "MigrationRecord",
+			"@key":        map[string]any{"@type": "Lexical", "@fields": []string{"id"}},
+			"id":          "xsd:string",
+			"description": "xsd:string",
+			"applied_at":  "xsd:dateTime"},
 	}
 }

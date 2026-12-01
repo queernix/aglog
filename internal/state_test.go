@@ -25,7 +25,7 @@ func TestStateRoundTrip(t *testing.T) {
 	if _, found, err := ReadState(); err != nil || found {
 		t.Fatalf("expected no state, found=%v err=%v", found, err)
 	}
-	st := State{SessionID: "Session/0198ab", Agent: "hermes", Project: "xdmod", ProjectID: "Project/xdmod"}
+	st := State{SessionID: "Session/0198ab", Actor: "hermes", Project: "xdmod", ProjectID: "Project/xdmod"}
 	if err := WriteState(st); err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestStateRoundTrip(t *testing.T) {
 		t.Fatalf("state file not written: %v", err)
 	}
 	got, found, err := ReadState()
-	if err != nil || !found || got.SessionID != st.SessionID || got.Agent != st.Agent {
+	if err != nil || !found || got.SessionID != st.SessionID || got.Actor != st.Actor {
 		t.Fatalf("round-trip failed: got=%+v found=%v err=%v", got, found, err)
 	}
 }

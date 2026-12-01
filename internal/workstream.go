@@ -104,9 +104,9 @@ func RenderWorkstream(project Project, sessions []Session, activities []Activity
 	fmt.Fprintf(&b, "\n_%d session(s), %d activities, %d lesson(s) — generated %s_\n",
 		len(sessions), len(activities), len(knowledge), nowUTC())
 
-	fmt.Fprintf(&b, "\n## Sessions\n\n| Started | Agent | Summary |\n|---|---|---|\n")
+	fmt.Fprintf(&b, "\n## Sessions\n\n| Started | Actor | Summary |\n|---|---|---|\n")
 	for _, s := range sessions {
-		fmt.Fprintf(&b, "| %s | %s | %s |\n", s.StartedAt(), s.AgentID(), s.Summary())
+		fmt.Fprintf(&b, "| %s | %s | %s |\n", s.StartedAt(), s.ActorID(), s.Summary())
 	}
 
 	fmt.Fprintf(&b, "\n## Timeline\n")

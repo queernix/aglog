@@ -26,7 +26,7 @@ func seedPerfDB(t *testing.T, c *Client) {
 	}
 	start := time.Now()
 	base := time.Now().UTC().Format("2006-01-02T15:04:05Z")
-	agent := map[string]any{"@type": "Agent", "@id": "Agent/perf", "name": "perf"}
+	agent := map[string]any{"@type": "Actor", "@id": "Actor/perf", "name": "perf", "actor_type": "agent"}
 	if _, err := c.Post([]map[string]any{agent}, "perf", "agent", false); err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func seedPerfDB(t *testing.T, c *Client) {
 		for s := 0; s < 120; s++ {
 			sessID := fmt.Sprintf("Session/p%d-s%03d", p, s)
 			batch = append(batch, map[string]any{"@type": "Session", "@id": sessID,
-				"agent": "Agent/perf", "project": fmt.Sprintf("Project/perf-%d", p),
+				"actor": "Actor/perf", "project": fmt.Sprintf("Project/perf-%d", p),
 				"started_at": base, "summary": "perf session"})
 			if len(batch) >= 400 {
 				flush("batch")
@@ -79,7 +79,7 @@ func seedPerfDB(t *testing.T, c *Client) {
 // removed code for the before/after comparison: seven Lists + the
 // client-side project/days filter chain.
 func oldFetchGraph(c *Client, opts GraphOptions) (GraphJSON, error) {
-	agents, err := c.Agents()
+	agents, err := c.Actors()
 	if err != nil {
 		return GraphJSON{}, err
 	}

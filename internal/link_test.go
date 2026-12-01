@@ -30,8 +30,8 @@ func seedLinkDB(t *testing.T, n int) (*Client, string, []string) {
 		t.Fatal(err)
 	}
 	seed := []map[string]any{
-		{"@type": "Agent", "@id": "Agent/gate", "name": "gate"},
-		{"@type": "Session", "@id": "Session/gate", "agent": "Agent/gate", "started_at": nowUTC()},
+		{"@type": "Actor", "@id": "Actor/gate", "name": "gate", "actor_type": "agent"},
+		{"@type": "Session", "@id": "Session/gate", "actor": "Actor/gate", "started_at": nowUTC()},
 		{"@type": "Activity", "@id": "Activity/gate", "kind": "implement",
 			"summary": "link gate seed", "at": nowUTC(), "session": "Session/gate",
 			"mentions": []string{}, "produced": []string{}, "related_to": []string{}},
@@ -134,8 +134,8 @@ func TestApplyLinkSingleValuedReplace(t *testing.T) {
 		t.Fatal(err)
 	}
 	seed := []map[string]any{
-		{"@type": "Agent", "@id": "Agent/gate", "name": "gate"},
-		{"@type": "Session", "@id": "Session/gate", "agent": "Agent/gate", "started_at": nowUTC()},
+		{"@type": "Actor", "@id": "Actor/gate", "name": "gate", "actor_type": "agent"},
+		{"@type": "Session", "@id": "Session/gate", "actor": "Actor/gate", "started_at": nowUTC()},
 		{"@type": "Project", "@id": "Project/gate-0", "name": "gate-0", "started_at": nowUTC()},
 		{"@type": "Project", "@id": "Project/gate-1", "name": "gate-1", "started_at": nowUTC()},
 	}
@@ -199,10 +199,10 @@ func seedLinkWhitelistDB(t *testing.T) *Client {
 		t.Fatal(err)
 	}
 	seed := []map[string]any{
-		{"@type": "Agent", "@id": "Agent/wl", "name": "wl"},
-		{"@type": "Session", "@id": "Session/wl-a", "agent": "Agent/wl", "started_at": nowUTC()},
-		{"@type": "Session", "@id": "Session/wl-b", "agent": "Agent/wl", "started_at": nowUTC()},
-		{"@type": "Session", "@id": "Session/wl-c", "agent": "Agent/wl", "started_at": nowUTC()},
+		{"@type": "Actor", "@id": "Actor/wl", "name": "wl", "actor_type": "agent"},
+		{"@type": "Session", "@id": "Session/wl-a", "actor": "Actor/wl", "started_at": nowUTC()},
+		{"@type": "Session", "@id": "Session/wl-b", "actor": "Actor/wl", "started_at": nowUTC()},
+		{"@type": "Session", "@id": "Session/wl-c", "actor": "Actor/wl", "started_at": nowUTC()},
 		{"@type": "Project", "@id": "Project/wl", "name": "wl", "started_at": nowUTC()},
 		{"@type": "Repository", "@id": "Repository/wl-one", "name": "wl-one"},
 		{"@type": "Repository", "@id": "Repository/wl-two", "name": "wl-two"},
@@ -345,7 +345,7 @@ func TestLinkWrongTypeSchemaCheck(t *testing.T) {
 // handler (spec §3.2: link is the only write).
 func TestServeLinkParent(t *testing.T) {
 	ts := serveSetup(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Serve Test"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Serve Test"}); err != nil {
 		t.Fatal(err)
 	}
 	ss, err := NewClient(LoadConfig()).Sessions()
