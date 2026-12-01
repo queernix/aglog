@@ -155,7 +155,7 @@ Response (200):
 ```json
 { "result": "linked" }
 ```
-`result` ∈ {`linked`, `already_linked`} (Set predicates dedupe and return `already_linked`). Validation errors use 400 + `predicate_not_allowed` for predicates outside the whitelist, 404 + `not_found` when subject/object do not exist. Predicate whitelist and Set-vs-single semantics are identical to the CLI (`mentions`, `produced`, `related_to`, `about` are Sets; `part_of`, `supersedes`, `discovered_in`, `project`, `session`, `agent` are single-valued) — one implementation in Go, used by both.
+`result` ∈ {`linked`, `already_linked`} (Set predicates dedupe and return `already_linked`). Validation errors use 400 + `predicate_not_allowed` for predicates outside the whitelist, 404 + `not_found` when subject/object do not exist. Predicate whitelist and Set-vs-single semantics are identical to the CLI (`mentions`, `produced`, `related_to`, `about`, `repositories` are Sets; `part_of`, `supersedes`, `discovered_in`, `project`, `session`, `agent`, `parent`, `repository` are single-valued) — one implementation in Go, used by both.
 
 ### 3.3 Conformance fixtures
 
@@ -339,6 +339,7 @@ Both MUST consume `spec/fixtures/v1` in client tests and pass the same behaviora
 - 2026-11-30 (1.0 draft, pre-release): clarification pass — §3.1 error-envelope scope made explicit (matched endpoints only; mux-level 404/405 exempt), §3.2 parameter-defaults table added, §3.2 review example hint aligned with implementation text, §3.3 rewritten as an explicit fixture inventory (adds `graph-empty`, `doc`, `projects`, `workstream.md`, `link`, and the remaining error envelopes; `server_error` excluded as not deterministically emittable). Fixture set corrected pre-release: `discovered_in` edges emit in triple direction per §3.2 (Knowledge is the source). No clients have shipped; no `/api/v2` bump required. All changes additive or clarifying within v1.
 - 2026-11-30 (1.0 draft, pre-release): §3.2 days rule extended — negative values are clamped to `0` alongside non-integer values (robustness batch; no shape changes).
 - 2026-12-01 (1.0 draft, pre-release): §3.2 — `/api/v1/graph` gains `Repository` as an 8th `node.type`, with new `link.rel`s `repositories` (Project→Repository) and `repository` (Session→Repository, Artifact→Repository); document field enumeration gains `remote`, `repository`, `repositories`. `Repository` nodes are not subject to the `project` filter (like Agent/Concept/Artifact, they are global workspace context). User-approved additive change while no clients have shipped; fixtures `graph.json` and `timeline.json` regenerated in the same commit; no `/api/v2` bump required.
+- 2026-12-01 (1.0 draft, pre-release): `/api/v1/link` (and CLI `aglog link`) predicate whitelist widened to cover the full schema edge surface: `repositories` joins the Set predicates; `parent` and `repository` join the single-valued predicates (dogfood-discovered curation gap — post-hoc parent/repository edges were uncuratable). `error-predicate-not-allowed` fixture regenerated with the widened allowed-list message in the same commit; additive, no shape change.
 
 ## 9. References
 

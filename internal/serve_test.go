@@ -174,7 +174,7 @@ func TestSentinelErrors(t *testing.T) {
 	if !errors.Is(err, ErrPredicateNotAllowed) {
 		t.Fatal("unknown-predicate error must match ErrPredicateNotAllowed")
 	}
-	want := `unknown predicate "hates" (allowed: about, agent, discovered_in, mentions, part_of, produced, project, related_to, session, supersedes)`
+	want := `unknown predicate "hates" (allowed: about, agent, discovered_in, mentions, parent, part_of, produced, project, related_to, repositories, repository, session, supersedes)`
 	if err.Error() != want {
 		t.Fatalf("message text must stay stable (fixture contract):\n got %q\nwant %q", err.Error(), want)
 	}
