@@ -14,7 +14,7 @@ Requirements use RFC 2119 keywords (MUST / SHOULD / MAY).
 The Aglog desktop application is the human-facing inspector for the agent activity knowledge graph maintained by the `aglog` CLI in TerminusDB (see the aglog implementation plan). It replaces the previously planned embedded web inspector with a native app per platform.
 
 **It does:**
-- Browse the graph: nodes (Agent, Project, Session, Activity, Knowledge, Concept, Artifact), edges, and time windows.
+- Browse the graph: nodes (Agent, Project, Session, Activity, Knowledge, Concept, Artifact, Repository), edges, and time windows.
 - Browse a project's timeline (sessions, chronological activities, knowledge) and export it as a workstream markdown document.
 - Surface the deterministic curation report (`aglog review`) as structured, actionable findings, and apply graph edges (link/unlink-level writes) with confirmation.
 - Search across activities and knowledge.
@@ -56,12 +56,13 @@ The Aglog desktop application is the human-facing inspector for the agent activi
 
   Codes: `bad_request`, `unauthorized`, `not_found`, `predicate_not_allowed`, `server_error`. Clients MUST render `message` verbatim in error states.
 - **Envelope scope:** the JSON error envelope applies to responses from matched `/api/v1/` endpoints. Unmatched paths and unsupported methods return the Go `net/http` ServeMux defaults (plain-text 404/405); clients MUST NOT rely on those bodies.
+- **Body cap:** request bodies are capped at 1 MiB; larger bodies fail with 400 `bad_request`.
 
 - **No CORS:** native clients don't need it; the server MUST NOT add CORS headers (no web clients are supported anymore).
 
 ### 3.2 Endpoints
 
-All timestamps are RFC 3339 UTC (`2026-11-30T14:22:33Z`). Document ids are aglog ids (`Concept/cert-manager`). Document field names are exactly the aglog schema property names (`kind`, `summary`, `at`, `session`, `mentions`, `produced`, `related_to`, `part_of`, `statement`, `detail`, `discovered_in`, `about`, `supersedes`, `label`, `path`, `name`, `description`, `status`, `started_at`, `ended_at`, `cwd`, `agent`, `project`, `remote`, `repository`, `repositories`). Required Set-valued fields always appear as arrays (possibly empty).
+All timestamps are RFC 3339 UTC (`2026-11-30T14:22:33Z`). Document ids are aglog ids (`Concept/cert-manager`). Document field names are exactly the aglog schema property names (`kind`, `summary`, `at`, `session`, `mentions`, `produced`, `related_to`, `part_of`, `statement`, `detail`, `discovered_in`, `about`, `supersedes`, `label`, `path`, `name`, `description`, `status`, `started_at`, `ended_at`, `cwd`, `agent`, `project`, `remote`, `repository`, `repositories`, `model`, `provider`, `parent`, `outcome`, `commit`). Required Set-valued fields always appear as arrays (possibly empty).
 
 **Parameter defaults (normative):**
 
@@ -96,8 +97,9 @@ Node-link graph. `days=0` (default) = all time; `N>0` limits Activity/Knowledge 
 }
 ```
 - `node.type` ∈ {`Agent`, `Project`, `Session`, `Activity`, `Knowledge`, `Concept`, `Artifact`, `Repository`} (normative set).
-- `link.rel` ∈ {`agent`, `project`, `session`, `part_of`, `mentions`, `produced`, `related_to`, `discovered_in`, `about`, `supersedes`, `repository`, `repositories`} (normative set).
+- `link.rel` ∈ {`agent`, `project`, `session`, `part_of`, `mentions`, `produced`, `related_to`, `discovered_in`, `about`, `supersedes`, `repository`, `repositories`, `parent`} (normative set).
 - Edge direction = triple direction: source is the subject, target the object.
+- **Days-window tolerance:** the `days` window applies per-document (Activity/Knowledge by `at`); payloads MAY contain knowledge whose `discovered_in` activity falls outside the window (`/timeline`) and links whose other endpoint is not in the node set (`/graph`). Clients MUST tolerate both (skip dangling callouts/links; no error).
 
 #### `GET /api/v1/doc?id=<id>`
 One raw document (any type) as a JSON object, or 404. Raw means aglog-schema field names, verbatim.
@@ -143,7 +145,7 @@ The deterministic curation report as structured findings (same computation as th
   ]
 }
 ```
-`kind` ∈ {`orphan_concept`, `knowledge_without_concepts`, `activity_without_mentions`, `stale_project`} (normative). `suggested_predicate`/`suggested_object` are pre-fill values for the apply dialog; `null` when the server cannot pre-fill. `severity` is currently always `info`; reserved for future triage.
+`kind` ∈ {`orphan_concept`, `knowledge_without_concepts`, `activity_without_mentions`, `activity_without_outcome`, `stale_project`} (normative). `suggested_predicate`/`suggested_object` are pre-fill values for the apply dialog; `null` when the server cannot pre-fill. `severity` is currently always `info`; reserved for future triage.
 
 #### `POST /api/v1/link`
 Apply one edge. This is the **only write endpoint**.
@@ -195,7 +197,7 @@ Each FR is an acceptance-testable behavior. "Selection" below means the primary 
 ### Graph view
 - **FR-4 Layout & rendering.** Nodes render as labeled circles/points colored by `node.type` (one color per type, consistent app-wide and across views). Edges render as lines; edge color MAY vary by `rel`. Layout: force-directed, stabilizing to a readable static arrangement, computed client-side (server sends no coordinates).
 - **FR-5 Interactions.** Pan, zoom (centered on pointer), node drag (repositioning persists only for the session), hover highlight (node + incident edges), click to select (drives FR-2).
-- **FR-6 Filters.** A time-window control (All / 7 / 30 / 90 days — matching API `days`) and per-type toggles (show/hide each of the 7 node types). Filters re-query the API.
+- **FR-6 Filters.** A time-window control (All / 7 / 30 / 90 days — matching API `days`) and per-type toggles (show/hide each of the 8 node types). Filters re-query the API.
 - **FR-7 Graph search.** Search matches node label/id (case-insensitive substring); matches stay highlighted, non-matches dim. Search scope is the current filtered graph; it does not re-query.
 
 ### Timeline view
@@ -215,9 +217,10 @@ Each FR is an acceptance-testable behavior. "Selection" below means the primary 
 
 ### Connection & lifecycle
 - **FR-17 Connection status.** A status indicator (connected / disconnected) driven by `/meta` polling on reconnect-with-backoff (5 s min interval). All views show a non-blocking banner on disconnect with a **Reconnect** action; the app MUST NOT crash or lose view state.
-- **FR-18 Server launch affordance.** When disconnected, offer **Start server**, which launches the `aglog serve` binary (path configurable; default `aglog` on PATH) as a child process and reconnects. MAY be omitted on platforms where process spawning is not idiomatic.
+- **FR-18 Server launch affordance.** When disconnected, offer **Start server**, which launches the `aglog serve` binary as a child process and reconnects. Path is configurable (FR-19); the default resolves `aglog` by probing `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, then `PATH` — in that order — because GUI-launched apps do not inherit the shell PATH. MAY be omitted on platforms where process spawning is not idiomatic.
 - **FR-19 Settings.** Base URL, optional bearer token, server binary path, and default time window persist in platform-native settings storage.
 - **FR-20 Empty states.** Every view has a designed empty state (first-run: "No data yet — agents log with `aglog session start`…" with a copyable example; per-project: "No activity in this window").
+- **FR-21 Research telemetry access (inspect + export only).** The inspector (FR-2) additionally displays the research/provenance fields for the selected document: Session → `model`, `provider`, `parent` session (clickable); Activity → `outcome`; Artifact → `commit`, `repository` (clickable), `path`. Every inspector offers export/copy of the raw document JSON (the `/doc` payload). These fields are deliberately NOT rendered in the default Graph, Timeline, or Knowledge list views (v1: default views stay as FR-4…FR-12 specify).
 
 ### Non-functional
 - **NFR-1 Performance.** With ≤ 2,000 visible nodes: pan/zoom/selection at ≥ 60 fps on 2020-era hardware; initial layout stabilization ≤ 3 s. Larger graphs must remain usable (progressive rendering allowed; block-level labels).
@@ -237,7 +240,7 @@ To stay consistent while looking native per platform:
 | Information architecture | Sidebar sections & destinations (FR-1), inspector drill-down (FR-2), view set {Graph, Timeline, Knowledge, Review} | Visual style, icons (platform symbol set), sidebar collapse behavior |
 | Views & behaviors | FR-4…FR-20 exactly | Animations, transitions, layout metrics |
 | Data & ordering | API §3.2 ordering guarantees only | Typography, density |
-| Color | Node type colors are app-semantic: 7 distinguishable hues, consistent across views & windows; light/dark variants | Exact hues may follow platform palette conventions |
+| Color | Node type colors are app-semantic: 8 distinguishable hues, consistent across views & windows; light/dark variants | Exact hues may follow platform palette conventions |
 | Motion | Non-blocking, interruptible; respects platform reduce-motion settings | Easing, duration |
 | The Liquid Glass layer | §6 policy (Apple platforms) | Other platforms use their design system's material — never imitate Liquid Glass |
 
@@ -282,7 +285,7 @@ AglogViewer/ (Xcode project: desktop/macos/)
     EmptyErrorStates.swift  reusable state views
     LinkDialog.swift        subject/predicate/object pickers → POST /link
   Support/
-    NodeTypeColor.swift     7 asset-catalog colors (light/dark variants)
+    NodeTypeColor.swift     8 asset-catalog colors (light/dark variants)
     MarkdownExport.swift    save /workstream bytes via NSSavePanel (SwiftUI fileExporter)
     ServerLauncher.swift    Process-run `aglog serve` (FR-18), only on user action
   Resources/
@@ -340,6 +343,7 @@ Both MUST consume `spec/fixtures/v1` in client tests and pass the same behaviora
 - 2026-11-30 (1.0 draft, pre-release): §3.2 days rule extended — negative values are clamped to `0` alongside non-integer values (robustness batch; no shape changes).
 - 2026-12-01 (1.0 draft, pre-release): §3.2 — `/api/v1/graph` gains `Repository` as an 8th `node.type`, with new `link.rel`s `repositories` (Project→Repository) and `repository` (Session→Repository, Artifact→Repository); document field enumeration gains `remote`, `repository`, `repositories`. `Repository` nodes are not subject to the `project` filter (like Agent/Concept/Artifact, they are global workspace context). User-approved additive change while no clients have shipped; fixtures `graph.json` and `timeline.json` regenerated in the same commit; no `/api/v2` bump required.
 - 2026-12-01 (1.0 draft, pre-release): `/api/v1/link` (and CLI `aglog link`) predicate whitelist widened to cover the full schema edge surface: `repositories` joins the Set predicates; `parent` and `repository` join the single-valued predicates (dogfood-discovered curation gap — post-hoc parent/repository edges were uncuratable). `error-predicate-not-allowed` fixture regenerated with the widened allowed-list message in the same commit; additive, no shape change.
+- 2026-12-01 (1.0 draft, pre-release): **pre-client-phase catch-up amendment** (Task 18f's wire-visible changes had skipped the §8 process; user-approved after independent review): review `kind` enumeration gains `activity_without_outcome` (5 kinds); document field enumeration gains `model`, `provider`, `parent`, `outcome`, `commit`; `parent` joins the graph `link.rel` set (13 rels — Session→Session delegation topology renders in the graph view; user-approved); days-window dangling-reference tolerance clause (clients MUST tolerate out-of-window `discovered_in` targets and links with absent endpoints); 1 MiB body cap stated; FR-18 gains GUI-PATH fallback probing; new FR-21 (research telemetry inspectable + raw-JSON exportable in the inspector, deliberately absent from default views — user decision); four stale "7 node types" spots corrected to 8 (§1, FR-6, §5, §6.2). Fixture corpus grows one outcome-less activity (exercising the 5th review kind) and a parent session edge (exercising the 13th rel); fixtures regenerated in the same commit.
 
 ## 9. References
 

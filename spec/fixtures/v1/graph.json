@@ -16,6 +16,11 @@
       "label": "session 2026-11-29"
     },
     {
+      "id": "Session/s2",
+      "type": "Session",
+      "label": "session 2026-11-29"
+    },
+    {
       "id": "Activity/a1",
       "type": "Activity",
       "label": "fix: fixed parser regex"
@@ -24,6 +29,11 @@
       "id": "Activity/a2",
       "type": "Activity",
       "label": "implement: built csv export of usage"
+    },
+    {
+      "id": "Activity/a3",
+      "type": "Activity",
+      "label": "verify: acceptance smoke: booted the serve tour (re…"
     },
     {
       "id": "Knowledge/k1",
@@ -68,6 +78,21 @@
       "rel": "repository"
     },
     {
+      "source": "Session/s2",
+      "target": "Agent/hermes",
+      "rel": "agent"
+    },
+    {
+      "source": "Session/s2",
+      "target": "Project/xdmod",
+      "rel": "project"
+    },
+    {
+      "source": "Session/s2",
+      "target": "Session/s1",
+      "rel": "parent"
+    },
+    {
       "source": "Activity/a1",
       "target": "Session/s1",
       "rel": "session"
@@ -96,6 +121,16 @@
       "source": "Activity/a2",
       "target": "Activity/a1",
       "rel": "related_to"
+    },
+    {
+      "source": "Activity/a3",
+      "target": "Session/s2",
+      "rel": "session"
+    },
+    {
+      "source": "Activity/a3",
+      "target": "Concept/sacct",
+      "rel": "mentions"
     },
     {
       "source": "Knowledge/k1",

@@ -17,6 +17,15 @@
       "repository": "Repository/aglog",
       "started_at": "2026-11-29T09:00:00Z",
       "summary": "debugging"
+    },
+    {
+      "@id": "Session/s2",
+      "@type": "Session",
+      "agent": "Agent/hermes",
+      "parent": "Session/s1",
+      "project": "Project/xdmod",
+      "started_at": "2026-11-29T12:00:00Z",
+      "summary": "serve tour subagent"
     }
   ],
   "activities": [
@@ -49,6 +58,19 @@
       ],
       "session": "Session/s1",
       "summary": "built csv export of usage"
+    },
+    {
+      "@id": "Activity/a3",
+      "@type": "Activity",
+      "at": "2026-11-29T12:30:00Z",
+      "kind": "verify",
+      "mentions": [
+        "Concept/sacct"
+      ],
+      "produced": [],
+      "related_to": [],
+      "session": "Session/s2",
+      "summary": "acceptance smoke: booted the serve tour (residue — no outcome recorded)"
     }
   ],
   "knowledge": [

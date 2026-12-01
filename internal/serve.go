@@ -193,7 +193,7 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 	}))
 
 	mux.HandleFunc("POST /api/v1/link", auth(func(w http.ResponseWriter, r *http.Request) {
-		// 1 MiB body cap (spec §3.1 robustness): oversized requests fail as
+		// 1 MiB body cap (spec §3.1 Body cap): oversized requests fail as
 		// 400 bad_request instead of being buffered in full.
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		var req struct {

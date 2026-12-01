@@ -190,6 +190,82 @@ func TestFetchGraphFiltersLive(t *testing.T) {
 	}
 }
 
+// TestBuildGraphParentLink pins the 13th link predicate (spec §3.2
+// amendment): Session.parent — the optional single-valued Session→Session
+// delegation edge. Source = the child session, target = the parent (triple
+// direction); an absent parent emits no link.
+func TestBuildGraphParentLink(t *testing.T) {
+	sessions := []Session{
+		parseSession(map[string]any{"@id": "Session/s0", "agent": "Agent/hermes",
+			"project": "Project/p1", "started_at": "2026-12-01T09:00:00Z"}),
+		parseSession(map[string]any{"@id": "Session/s1", "agent": "Agent/hermes",
+			"project": "Project/p1", "started_at": "2026-12-01T10:00:00Z", "parent": "Session/s0"}),
+	}
+	g := BuildGraph(nil, nil, sessions, nil, nil, nil, nil, nil)
+	want := "Session/s1|parent|Session/s0"
+	seen := false
+	for _, l := range g.Links {
+		k := l.Source + "|" + l.Rel + "|" + l.Target
+		if l.Rel == "parent" && k != want {
+			t.Fatalf("unexpected parent link %q in %+v", k, g.Links)
+		}
+		if k == want {
+			seen = true
+		}
+	}
+	if !seen {
+		t.Fatalf("parent link %q missing in %+v", want, g.Links)
+	}
+	// an unset parent must not emit an empty-target link
+	for _, l := range g.Links {
+		if l.Target == "" || l.Source == "" {
+			t.Fatalf("link with empty endpoint leaked: %+v", l)
+		}
+	}
+}
+
+// TestFetchGraphParentLinkLive is the parent-rel live parity gate (spec §3.2
+// amendment): a session seeded with --parent-session must render from the
+// real server as {source: <child>, target: <parent>, rel: "parent"} — the
+// parent rides in the session branch's ReadDocument, so only the link
+// builder decides — and no rel outside the 13-rel normative set may leak.
+func TestFetchGraphParentLinkLive(t *testing.T) {
+	setupCmdDB(t)
+	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Parent Graph"}); err != nil {
+		t.Fatal(err)
+	}
+	parent, _, _ := ReadState()
+	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Parent Graph",
+		"--parent-session", parent.SessionID}); err != nil {
+		t.Fatal(err)
+	}
+	child, _, _ := ReadState()
+	c := NewClient(LoadConfig())
+	g, err := FetchGraph(c, GraphOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := child.SessionID + "|parent|" + parent.SessionID
+	allowedRels := map[string]bool{
+		"agent": true, "project": true, "session": true, "part_of": true,
+		"mentions": true, "produced": true, "related_to": true,
+		"discovered_in": true, "about": true, "supersedes": true,
+		"repositories": true, "repository": true, "parent": true, // 13 rels (§3.2)
+	}
+	seen := false
+	for _, l := range g.Links {
+		if !allowedRels[l.Rel] {
+			t.Fatalf("leaked link rel %q: %+v", l.Rel, l)
+		}
+		if l.Source+"|"+l.Rel+"|"+l.Target == want {
+			seen = true
+		}
+	}
+	if !seen {
+		t.Fatalf("seeded parent edge must render as %q, links: %+v", want, g.Links)
+	}
+}
+
 // TestBuildGraphRepository pins the Repository node mapping (kind
 // "Repository", label = name) and EXACTLY three new link predicates —
 // Project.repositories, Session.repository, Artifact.repository (Task 18e).
@@ -228,6 +304,7 @@ func TestBuildGraphRepository(t *testing.T) {
 		"mentions": true, "produced": true, "related_to": true,
 		"discovered_in": true, "about": true, "supersedes": true,
 		"repositories": true, "repository": true,
+		"parent": true, // 13th rel (spec §3.2 amendment): Session→Session delegation
 	}
 	for _, l := range g.Links {
 		if !allowedRels[l.Rel] {

@@ -70,6 +70,9 @@ func BuildGraph(agents []Agent, projects []Project, sessions []Session, activiti
 		link(s.ID(), "agent", s.AgentID())
 		link(s.ID(), "project", s.ProjectID())
 		link(s.ID(), "repository", s.RepositoryID())
+		// 13th link predicate (spec §3.2 amendment): the optional
+		// single-valued Session→Session delegation edge.
+		link(s.ID(), "parent", s.ParentID())
 	}
 	for _, a := range activities {
 		link(a.ID(), "session", a.SessionID())
