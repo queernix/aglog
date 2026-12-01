@@ -26,13 +26,17 @@ type GraphJSON struct {
 
 // BuildGraph flattens the typed documents into node-link JSON.
 // Edge direction = triple direction: (subject, predicate, object) → source→target.
-func BuildGraph(agents []Agent, projects []Project, sessions []Session, activities []Activity,
+// Activity→actor edges render ONLY on deviation from the session primary
+// (Task 18g): every activity carries actors=[primary] by default, so
+// rendering all of them would add an uninformative edge to nearly every
+// node; the deviation edge is the signal.
+func BuildGraph(actors []Actor, projects []Project, sessions []Session, activities []Activity,
 	knowledge []Knowledge, concepts []Concept, artifacts []Artifact, repositories []Repository) GraphJSON {
 	g := GraphJSON{Nodes: []Node{}, Links: []Link{}}
 	add := func(doc Document, label string) {
 		g.Nodes = append(g.Nodes, Node{ID: doc.ID(), Type: doc.Type(), Label: label})
 	}
-	for _, a := range agents {
+	for _, a := range actors {
 		add(a, a.Name())
 	}
 	for _, p := range projects {
@@ -67,12 +71,18 @@ func BuildGraph(agents []Agent, projects []Project, sessions []Session, activiti
 		}
 	}
 	for _, s := range sessions {
-		link(s.ID(), "agent", s.AgentID())
+		link(s.ID(), "actor", s.ActorID())
 		link(s.ID(), "project", s.ProjectID())
 		link(s.ID(), "repository", s.RepositoryID())
 		// 13th link predicate (spec §3.2 amendment): the optional
 		// single-valued Session→Session delegation edge.
 		link(s.ID(), "parent", s.ParentID())
+	}
+	// Session primaries: the deviation filter needs each session's primary
+	// actor (Task 18g).
+	primary := map[string]string{}
+	for _, s := range sessions {
+		primary[s.ID()] = s.ActorID()
 	}
 	for _, a := range activities {
 		link(a.ID(), "session", a.SessionID())
@@ -85,6 +95,13 @@ func BuildGraph(agents []Agent, projects []Project, sessions []Session, activiti
 		}
 		for _, t := range a.RelatedTo() {
 			link(a.ID(), "related_to", t)
+		}
+		// 14th link predicate: activity-level attribution, rendered ONLY on
+		// deviation from the session primary.
+		for _, t := range a.Actors() {
+			if t != primary[a.SessionID()] {
+				link(a.ID(), "actors", t)
+			}
 		}
 	}
 	for _, k := range knowledge {
@@ -129,7 +146,7 @@ func FetchGraph(c *Client, opts GraphOptions) (GraphJSON, error) {
 	if err != nil {
 		return GraphJSON{}, err
 	}
-	var agents []Agent
+	var actors []Actor
 	var projects []Project
 	var sessions []Session
 	var activities []Activity
@@ -139,8 +156,8 @@ func FetchGraph(c *Client, opts GraphOptions) (GraphJSON, error) {
 	var repositories []Repository
 	for _, d := range docs {
 		switch typeOf(d) {
-		case "Agent":
-			agents = append(agents, parseAgent(d))
+		case "Actor":
+			actors = append(actors, parseActor(d))
 		case "Project":
 			projects = append(projects, parseProject(d))
 		case "Session":
@@ -157,7 +174,7 @@ func FetchGraph(c *Client, opts GraphOptions) (GraphJSON, error) {
 			repositories = append(repositories, parseRepository(d))
 		}
 	}
-	return BuildGraph(agents, projects, sessions, activities, knowledge, concepts, artifacts, repositories), nil
+	return BuildGraph(actors, projects, sessions, activities, knowledge, concepts, artifacts, repositories), nil
 }
 
 // graphWoqlQuery builds the FetchGraph pattern query. Filter semantics are
@@ -185,7 +202,7 @@ func graphWoqlQuery(opts GraphOptions, cutoff string) map[string]any {
 		knConds = append(knConds, woqlAtAfter(cutoff))
 	}
 	return woqlOr(
-		woqlDocBranch("Agent"),
+		woqlDocBranch("Actor"),
 		woqlDocBranch("Project"),
 		woqlDocBranch("Session", sessConds...),
 		woqlDocBranch("Activity", actConds...),

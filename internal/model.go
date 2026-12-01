@@ -13,30 +13,35 @@ type Document interface {
 	Type() string
 }
 
-// --- Agent ---
+// --- Actor (Task 18g: the Agent class generalized to Actor) ---
 
-type Agent struct {
-	id, name, description string
+type Actor struct {
+	id, name, description, actorType string
 }
 
-func (d Agent) ID() string          { return d.id }
-func (d Agent) Type() string        { return "Agent" }
-func (d Agent) Name() string        { return d.name }
-func (d Agent) Description() string { return d.description }
+func (d Actor) ID() string          { return d.id }
+func (d Actor) Type() string        { return "Actor" }
+func (d Actor) Name() string        { return d.name }
+func (d Actor) Description() string { return d.description }
+func (d Actor) ActorType() string   { return d.actorType }
 
-func parseAgent(raw map[string]any) Agent {
-	return Agent{id: str(raw, "@id"), name: str(raw, "name"), description: str(raw, "description")}
+func parseActor(raw map[string]any) Actor {
+	return Actor{id: str(raw, "@id"), name: str(raw, "name"), description: str(raw, "description"),
+		actorType: str(raw, "actor_type")}
 }
 
-func (d Agent) Raw() map[string]any {
-	raw := map[string]any{"@type": "Agent", "@id": d.id, "name": d.name}
+// Raw always emits actor_type: provenance (human|agent|automation) is part
+// of the actor's identity and must never be written by omission — the
+// schema-level "agent" default only covers documents migrated from Agent.
+func (d Actor) Raw() map[string]any {
+	raw := map[string]any{"@type": "Actor", "@id": d.id, "name": d.name, "actor_type": d.actorType}
 	if d.description != "" {
 		raw["description"] = d.description
 	}
 	return raw
 }
 
-func (d Agent) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
+func (d Actor) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
 
 // --- Project ---
 
@@ -81,7 +86,7 @@ func (d Project) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
 // --- Session ---
 
 type Session struct {
-	id, agentID, projectID, repositoryID, startedAt, endedAt, summary, cwd string
+	id, actorID, projectID, repositoryID, startedAt, endedAt, summary, cwd string
 	// Research telemetry (Task 18f): model/provider/parent are optional;
 	// parent is the Session→Session delegation edge.
 	model, provider, parentID string
@@ -89,7 +94,7 @@ type Session struct {
 
 func (d Session) ID() string           { return d.id }
 func (d Session) Type() string         { return "Session" }
-func (d Session) AgentID() string      { return d.agentID }
+func (d Session) ActorID() string      { return d.actorID }
 func (d Session) ProjectID() string    { return d.projectID }
 func (d Session) RepositoryID() string { return d.repositoryID }
 func (d Session) StartedAt() string    { return d.startedAt }
@@ -101,7 +106,7 @@ func (d Session) Provider() string     { return d.provider }
 func (d Session) ParentID() string     { return d.parentID }
 
 func parseSession(raw map[string]any) Session {
-	return Session{id: str(raw, "@id"), agentID: str(raw, "agent"), projectID: str(raw, "project"),
+	return Session{id: str(raw, "@id"), actorID: str(raw, "actor"), projectID: str(raw, "project"),
 		repositoryID: str(raw, "repository"),
 		startedAt:    str(raw, "started_at"), endedAt: str(raw, "ended_at"),
 		summary: str(raw, "summary"), cwd: str(raw, "cwd"),
@@ -109,7 +114,7 @@ func parseSession(raw map[string]any) Session {
 }
 
 func (d Session) Raw() map[string]any {
-	raw := map[string]any{"@type": "Session", "@id": d.id, "agent": d.agentID}
+	raw := map[string]any{"@type": "Session", "@id": d.id, "actor": d.actorID}
 	if d.projectID != "" {
 		raw["project"] = d.projectID
 	}
@@ -146,7 +151,7 @@ func (d Session) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
 
 type Activity struct {
 	id, kind, summary, detail, at, sessionID, partOf string
-	mentions, produced, relatedTo                    []string
+	mentions, produced, relatedTo, actors            []string
 	outcome                                          string
 }
 
@@ -161,14 +166,21 @@ func (d Activity) PartOf() string      { return d.partOf }
 func (d Activity) Mentions() []string  { return d.mentions }
 func (d Activity) Produced() []string  { return d.produced }
 func (d Activity) RelatedTo() []string { return d.relatedTo }
-func (d Activity) Outcome() string     { return d.outcome }
+
+// Actors is the activity-level attribution set (Task 18g): the actors who
+// did this specific piece of work. The CLI resolves it explicitly at write
+// time (default [session.actor]) so every stored activity is self-describing;
+// the graph renders activity→actor edges only on deviation from the session
+// primary.
+func (d Activity) Actors() []string { return d.actors }
+func (d Activity) Outcome() string  { return d.outcome }
 
 func parseActivity(raw map[string]any) Activity {
 	return Activity{id: str(raw, "@id"), kind: str(raw, "kind"), summary: str(raw, "summary"),
 		detail: str(raw, "detail"), at: str(raw, "at"), sessionID: str(raw, "session"),
 		partOf: str(raw, "part_of"), mentions: idList(raw, "mentions"),
 		produced: idList(raw, "produced"), relatedTo: idList(raw, "related_to"),
-		outcome: str(raw, "outcome")}
+		actors: idList(raw, "actors"), outcome: str(raw, "outcome")}
 }
 
 func (d Activity) Raw() map[string]any {
@@ -182,6 +194,12 @@ func (d Activity) Raw() map[string]any {
 	}
 	if d.relatedTo != nil {
 		raw["related_to"] = d.relatedTo
+	}
+	// The EMPTY actors set is never written (Task 18g): the CLI always
+	// resolves at least the session primary, so an absent set means "not
+	// attributed by this writer" rather than "no actors".
+	if len(d.actors) > 0 {
+		raw["actors"] = d.actors
 	}
 	if d.outcome != "" {
 		raw["outcome"] = d.outcome

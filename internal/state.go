@@ -12,7 +12,7 @@ const StateFile = ".aglog-session.json"
 
 type State struct {
 	SessionID      string `json:"session_id"`
-	Agent          string `json:"agent"`
+	Actor          string `json:"actor"`
 	Project        string `json:"project"`
 	ProjectID      string `json:"project_id"`
 	LastActivityID string `json:"last_activity_id,omitempty"`

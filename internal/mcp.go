@@ -28,6 +28,7 @@ import (
 type (
 	mcpLogKind       string // activityKinds (log.go)
 	mcpOutcome       string // activityOutcomes (log.go)
+	mcpActorType     string // actorTypes (migrate.go)
 	mcpSessionAction string // start|end (session.go CmdSession)
 )
 
@@ -164,6 +165,11 @@ type mcpLogIn struct {
 	Outcome   mcpOutcome `json:"outcome,omitempty" jsonschema:"ok|failed|blocked — structured result of this activity"`
 	Commit    string     `json:"commit,omitempty" jsonschema:"commit hash — pins the repo state as one artifact"`
 	Repo      string     `json:"repo,omitempty" jsonschema:"repository slug — attaches Artifact.repository to every artifact of this entry"`
+	// Actors (Task 18g): activity-level attribution, mirroring the CLI's
+	// repeatable --actor flag — each entry is "name" (pre-existing actor)
+	// or "name:type" (may create a new actor with explicit provenance).
+	// Absent resolves to [session.actor] at write time.
+	Actors []string `json:"actors,omitempty" jsonschema:"actor attribution entries: name or name:type (type: agent|human|automation)"`
 }
 
 type mcpLogOut struct {
@@ -206,12 +212,21 @@ func mcpLogTool(_ context.Context, _ *mcp.CallToolRequest, in mcpLogIn) (*mcp.Ca
 		return nil, mcpLogOut{}, errEndedSession(st.SessionID)
 	}
 	sid := st.SessionID
-	agent := st.Agent
-	if agent == "" {
-		agent = "aglog"
+	actor := st.Actor
+	if actor == "" {
+		actor = "aglog"
 	}
 
 	c := NewClient(LoadConfig())
+	// Activity-level attribution (Task 18g) — the CLI's --actor semantics
+	// via the shared resolver: absent resolves to [session.actor] at write
+	// time; name entries resolve only pre-existing actors; name:type may
+	// create with explicit provenance. Resolved BEFORE any ensure-write so
+	// a bad spec records nothing at all.
+	actorIDs, err := resolveActivityActors(c, in.Actors, sid)
+	if err != nil {
+		return nil, mcpLogOut{}, err
+	}
 	mentionIDs, err := EnsureConcepts(c, in.Mentions)
 	if err != nil {
 		return nil, mcpLogOut{}, err
@@ -228,11 +243,11 @@ func mcpLogTool(_ context.Context, _ *mcp.CallToolRequest, in mcpLogIn) (*mcp.Ca
 		if err != nil {
 			return nil, mcpLogOut{}, err
 		}
-		if err := attachArtifactCommit(c, id, in.Commit, agent); err != nil {
+		if err := attachArtifactCommit(c, id, in.Commit, actor); err != nil {
 			return nil, mcpLogOut{}, err
 		}
 		if repoID != "" {
-			if err := attachArtifactRepository(c, id, repoID, agent); err != nil {
+			if err := attachArtifactRepository(c, id, repoID, actor); err != nil {
 				return nil, mcpLogOut{}, err
 			}
 		}
@@ -244,7 +259,7 @@ func mcpLogTool(_ context.Context, _ *mcp.CallToolRequest, in mcpLogIn) (*mcp.Ca
 			return nil, mcpLogOut{}, err
 		}
 		if repoID != "" {
-			if err := attachArtifactRepository(c, id, repoID, agent); err != nil {
+			if err := attachArtifactRepository(c, id, repoID, actor); err != nil {
 				return nil, mcpLogOut{}, err
 			}
 		}
@@ -271,7 +286,9 @@ func mcpLogTool(_ context.Context, _ *mcp.CallToolRequest, in mcpLogIn) (*mcp.Ca
 	if outcome != "" {
 		doc["outcome"] = outcome
 	}
-	ids, err := c.Post([]map[string]any{doc}, agent, fmt.Sprintf("%s: %s", kind, in.Summary), false)
+	// actors was resolved before any ensure-write (see above).
+	doc["actors"] = actorIDs
+	ids, err := c.Post([]map[string]any{doc}, actor, fmt.Sprintf("%s: %s", kind, in.Summary), false)
 	if err != nil {
 		return nil, mcpLogOut{}, err
 	}
@@ -312,9 +329,9 @@ func mcpKnowTool(_ context.Context, _ *mcp.CallToolRequest, in mcpKnowIn) (*mcp.
 	if found && st.Ended {
 		return nil, mcpKnowOut{}, errEndedSession(st.SessionID)
 	}
-	agent := st.Agent
-	if agent == "" {
-		agent = "aglog"
+	actor := st.Actor
+	if actor == "" {
+		actor = "aglog"
 	}
 
 	c := NewClient(LoadConfig())
@@ -336,7 +353,7 @@ func mcpKnowTool(_ context.Context, _ *mcp.CallToolRequest, in mcpKnowIn) (*mcp.
 			doc["discovered_in"] = disc
 		}
 	}
-	ids, err := c.Post([]map[string]any{doc}, agent, "know: "+truncate(statement, 80), false)
+	ids, err := c.Post([]map[string]any{doc}, actor, "know: "+truncate(statement, 80), false)
 	if err != nil {
 		return nil, mcpKnowOut{}, err
 	}
@@ -351,7 +368,8 @@ func mcpKnowTool(_ context.Context, _ *mcp.CallToolRequest, in mcpKnowIn) (*mcp.
 type mcpSessionIn struct {
 	Action        mcpSessionAction `json:"action" jsonschema:"start|end"`
 	Project       string           `json:"project,omitempty" jsonschema:"project name (required for start)"`
-	Agent         string           `json:"agent,omitempty" jsonschema:"agent name (required for start)"`
+	Actor         string           `json:"actor,omitempty" jsonschema:"actor name (required for start)"`
+	ActorType     mcpActorType     `json:"actor_type,omitempty" jsonschema:"agent|human|automation — the actor's type (default agent)"`
 	Summary       string           `json:"summary,omitempty" jsonschema:"what this session will do"`
 	Model         string           `json:"model,omitempty" jsonschema:"model name running this session (telemetry)"`
 	Provider      string           `json:"provider,omitempty" jsonschema:"provider serving the model (telemetry)"`
@@ -381,11 +399,19 @@ func mcpSessionTool(_ context.Context, _ *mcp.CallToolRequest, in mcpSessionIn) 
 }
 
 func mcpSessionStart(in mcpSessionIn) (*mcp.CallToolResult, mcpSessionOut, error) {
-	if in.Agent == "" || in.Project == "" {
-		return nil, mcpSessionOut{}, errors.New("session start requires agent and project")
+	if in.Actor == "" || in.Project == "" {
+		return nil, mcpSessionOut{}, errors.New("session start requires actor and project")
+	}
+	// actor_type: CLI whitelist + default agent (session.go, Task 18g).
+	actorType := string(in.ActorType)
+	if actorType == "" {
+		actorType = "agent"
+	}
+	if !actorTypeAllowed(actorType) {
+		return nil, mcpSessionOut{}, fmt.Errorf("unknown actor_type %q (allowed: %s)", actorType, allowedActorTypes())
 	}
 	c := NewClient(LoadConfig())
-	agentID, err := EnsureAgent(c, in.Agent)
+	actorID, err := EnsureActor(c, in.Actor, actorType)
 	if err != nil {
 		return nil, mcpSessionOut{}, err
 	}
@@ -420,7 +446,7 @@ func mcpSessionStart(in mcpSessionIn) (*mcp.CallToolResult, mcpSessionOut, error
 
 	doc := map[string]any{
 		"@type":      "Session",
-		"agent":      agentID,
+		"actor":      actorID,
 		"project":    projectID,
 		"started_at": nowUTC(),
 		"cwd":        mustGetwd(),
@@ -440,14 +466,14 @@ func mcpSessionStart(in mcpSessionIn) (*mcp.CallToolResult, mcpSessionOut, error
 	if parentID != "" {
 		doc["parent"] = parentID
 	}
-	ids, err := c.Post([]map[string]any{doc}, in.Agent, "session start: "+in.Project, false)
+	ids, err := c.Post([]map[string]any{doc}, in.Actor, "session start: "+in.Project, false)
 	if err != nil {
 		return nil, mcpSessionOut{}, err
 	}
 	if len(ids) == 0 {
 		return nil, mcpSessionOut{}, errors.New("session start: server returned no document ids")
 	}
-	if err := WriteState(State{SessionID: ids[0], Agent: in.Agent, Project: in.Project, ProjectID: projectID}); err != nil {
+	if err := WriteState(State{SessionID: ids[0], Actor: in.Actor, Project: in.Project, ProjectID: projectID}); err != nil {
 		return nil, mcpSessionOut{}, err
 	}
 	return nil, mcpSessionOut{ID: ids[0]}, nil
@@ -470,7 +496,7 @@ func mcpSessionEnd() (*mcp.CallToolResult, mcpSessionOut, error) {
 		return nil, mcpSessionOut{}, fmt.Errorf("session %s not found in db", st.SessionID)
 	}
 	doc["ended_at"] = nowUTC()
-	if err := c.Replace(doc, st.Agent, "session end"); err != nil {
+	if err := c.Replace(doc, st.Actor, "session end"); err != nil {
 		return nil, mcpSessionOut{}, err
 	}
 	// Keep the state file but mark the session ended so a later
@@ -512,6 +538,7 @@ var (
 	})
 	mcpSessionInSchema = mcpInputSchema[mcpSessionIn](map[reflect.Type]*jsonschema.Schema{
 		reflect.TypeFor[mcpSessionAction](): mcpEnumSchema([]string{"start", "end"}),
+		reflect.TypeFor[mcpActorType]():     mcpEnumSchema(actorTypes),
 	})
 )
 
@@ -528,7 +555,7 @@ func NewMCPServer() *mcp.Server {
 	}, mcpQueryTool)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "aglog_log",
-		Description: "Record one Activity in the active session (kind: decide|document|fix|implement|investigate|verify). repo attaches to the entry's artifacts and requires artifacts or commit; commit (a repo-state pin) cannot be combined with artifacts.",
+		Description: "Record one Activity in the active session (kind: decide|document|fix|implement|investigate|verify). actors are attribution entries (name, or name:type to create a new actor with explicit provenance; absent = the session's primary actor). repo attaches to the entry's artifacts and requires artifacts or commit; commit (a repo-state pin) cannot be combined with artifacts.",
 		InputSchema: mcpLogInSchema,
 	}, mcpLogTool)
 	mcp.AddTool(s, &mcp.Tool{
@@ -537,7 +564,7 @@ func NewMCPServer() *mcp.Server {
 	}, mcpKnowTool)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "aglog_session",
-		Description: "Start or end a work session in this directory. start binds the session to .aglog-session.json exactly as the CLI; end stamps ended_at and refuses further log/know until a new start.",
+		Description: "Start or end a work session in this directory. start names the primary actor (actor, actor_type: agent|human|automation, default agent) and binds the session to .aglog-session.json exactly as the CLI; end stamps ended_at and refuses further log/know until a new start.",
 		InputSchema: mcpSessionInSchema,
 	}, mcpSessionTool)
 	return s

@@ -8,7 +8,7 @@ import (
 func TestRenderWorkstream(t *testing.T) {
 	project := parseProject(map[string]any{"@id": "Project/xdmod", "name": "xdmod", "description": "portal"})
 	sessions := []Session{
-		parseSession(map[string]any{"@id": "Session/s1", "agent": "Agent/hermes", "project": "Project/xdmod",
+		parseSession(map[string]any{"@id": "Session/s1", "actor": "Actor/hermes", "project": "Project/xdmod",
 			"started_at": "2026-11-29T09:00:00Z", "summary": "shibboleth debugging"}),
 	}
 	// deliberately out of order — the renderer must sort chronologically

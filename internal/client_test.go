@@ -121,22 +121,22 @@ func TestClientDocuments(t *testing.T) {
 	}
 
 	// insert (supplied id) + list + getone
-	ids, err := c.Post([]map[string]any{{"@type": "Agent", "@id": "Agent/hermes", "name": "hermes"}}, "tester", "unit insert", false)
+	ids, err := c.Post([]map[string]any{{"@type": "Actor", "@id": "Actor/hermes", "name": "hermes", "actor_type": "agent"}}, "tester", "unit insert", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ids) != 1 || ids[0] != "Agent/hermes" {
+	if len(ids) != 1 || ids[0] != "Actor/hermes" {
 		t.Fatalf("unexpected ids: %v", ids)
 	}
-	docs, err := c.List("Agent")
+	docs, err := c.List("Actor")
 	if err != nil || len(docs) != 1 || str(docs[0], "name") != "hermes" {
 		t.Fatalf("list: %v %v", docs, err)
 	}
-	doc, found, err := c.GetOne("Agent/hermes")
+	doc, found, err := c.GetOne("Actor/hermes")
 	if err != nil || !found || str(doc, "name") != "hermes" {
 		t.Fatalf("getone: %v %v %v", doc, found, err)
 	}
-	if _, found, _ := c.GetOne("Agent/missing"); found {
+	if _, found, _ := c.GetOne("Actor/missing"); found {
 		t.Fatal("missing doc reported found")
 	}
 
@@ -145,7 +145,7 @@ func TestClientDocuments(t *testing.T) {
 	if err := c.Replace(doc, "tester", "unit replace"); err != nil {
 		t.Fatal(err)
 	}
-	doc2, _, _ := c.GetOne("Agent/hermes")
+	doc2, _, _ := c.GetOne("Actor/hermes")
 	if str(doc2, "description") != "the local agent" {
 		t.Fatalf("replace did not stick: %v", doc2)
 	}
@@ -169,7 +169,7 @@ func TestClientWoqlRequestShape(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"@type":"api:WoqlResponse","api:status":"api:success",
 		 "api:variable_names":["D","Doc"],
-		 "bindings":[{"D":"Agent/hermes","Doc":{"@id":"Agent/hermes","@type":"Agent","name":"hermes"}}],
+		 "bindings":[{"D":"Actor/hermes","Doc":{"@id":"Actor/hermes","@type":"Actor","name":"hermes"}}],
 		 "deletes":0,"inserts":0}`)
 	}))
 	defer ts.Close()

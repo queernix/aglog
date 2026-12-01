@@ -494,6 +494,96 @@ func (c *Client) woqlDocs(query map[string]any) ([]map[string]any, error) {
 	return docs, nil
 }
 
+// --- native schema-migration plumbing (Task 18g) ---
+
+// MigrationDryRun asks the engine what one migration's operations would do
+// (POST /api/migration?dry_run=true&verbose=true): the instance/schema
+// operation counts plus the COMPLETE post-migration schema. Writes nothing.
+// Wire shape verified live on 12.1.0-rc3 against the review probe artifacts.
+func (c *Client) MigrationDryRun(ops []map[string]any) (MigrationDryRun, error) {
+	// author/message are required even for dry-runs (the engine validates
+	// the request shape before simulating — probed on rc3).
+	body := map[string]any{"operations": ops, "author": "aglog",
+		"message": "migration dry-run (writes nothing)"}
+	params := url.Values{"dry_run": {"true"}, "verbose": {"true"}}
+	data, status, err := c.do("POST", "/api/migration/"+c.cfg.Account+"/"+c.cfg.DB, params, body)
+	if err != nil {
+		return MigrationDryRun{}, err
+	}
+	if status < 200 || status >= 300 {
+		return MigrationDryRun{}, apiErr("migration dry-run", status, data)
+	}
+	var resp struct {
+		InstanceOperations int              `json:"instance_operations"`
+		SchemaOperations   int              `json:"schema_operations"`
+		Schema             []map[string]any `json:"schema"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return MigrationDryRun{}, fmt.Errorf("decode migration dry-run: %w; body: %s", err, truncate(string(data), 300))
+	}
+	return MigrationDryRun{InstanceOperations: resp.InstanceOperations,
+		SchemaOperations: resp.SchemaOperations, PostSchema: resp.Schema}, nil
+}
+
+// ApplyMigration lands one migration's native operations in a single atomic
+// commit (POST /api/migration) — the engine records the operation list in
+// the ValidCommit (migration field), so the commit log is the native ledger.
+func (c *Client) ApplyMigration(ops []map[string]any, author, message string) error {
+	body := map[string]any{"operations": ops, "author": author, "message": message}
+	data, status, err := c.do("POST", "/api/migration/"+c.cfg.Account+"/"+c.cfg.DB, nil, body)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return apiErr("apply migration", status, data)
+	}
+	return nil
+}
+
+// schemaClassIDs reports which classes the schema graph currently defines.
+func (c *Client) schemaClassIDs() (map[string]bool, error) {
+	docs, err := c.ListSchema()
+	if err != nil {
+		return nil, err
+	}
+	classes := map[string]bool{}
+	for _, d := range docs {
+		if typeOf(d) == "Class" {
+			classes[idOf(d)] = true
+		}
+	}
+	return classes, nil
+}
+
+// ensureMigrationRecordClass creates the MigrationRecord class when absent —
+// a pure schema addition (no data transform), so the document API accepts it
+// without allow_destructive_migration. The first migration bootstraps the
+// class this way; init's ApplySchema also carries it.
+func (c *Client) ensureMigrationRecordClass() error {
+	classes, err := c.schemaClassIDs()
+	if err != nil {
+		return err
+	}
+	if classes["MigrationRecord"] {
+		return nil
+	}
+	for _, d := range SchemaDocs() {
+		if idOf(d) == "MigrationRecord" {
+			params := url.Values{"graph_type": {"schema"}, "author": {"aglog"},
+				"message": {"ensure MigrationRecord class"}}
+			data, status, err := c.do("POST", c.docPath(), params, []map[string]any{d})
+			if err != nil {
+				return err
+			}
+			if status < 200 || status >= 300 {
+				return apiErr("ensure MigrationRecord class", status, data)
+			}
+			return nil
+		}
+	}
+	return errors.New("MigrationRecord class missing from SchemaDocs")
+}
+
 // listAs fetches one document type and parses it into the typed model.
 func listAs[T Document](c *Client, docType string, parse func(map[string]any) T) ([]T, error) {
 	raw, err := c.List(docType)
@@ -507,8 +597,8 @@ func listAs[T Document](c *Client, docType string, parse func(map[string]any) T)
 	return out, nil
 }
 
-// Agents returns every Agent document, parsed into the typed model.
-func (c *Client) Agents() ([]Agent, error) { return listAs(c, "Agent", parseAgent) }
+// Actors returns every Actor document, parsed into the typed model.
+func (c *Client) Actors() ([]Actor, error) { return listAs(c, "Actor", parseActor) }
 
 // Projects returns every Project document, parsed into the typed model.
 func (c *Client) Projects() ([]Project, error) { return listAs(c, "Project", parseProject) }

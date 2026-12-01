@@ -7,20 +7,20 @@ import (
 )
 
 func TestBuildGraph(t *testing.T) {
-	agents := []Agent{parseAgent(map[string]any{"@id": "Agent/hermes", "name": "hermes"})}
+	actors := []Actor{parseActor(map[string]any{"@id": "Actor/hermes", "name": "hermes"})}
 	projects := []Project{parseProject(map[string]any{"@id": "Project/p1", "name": "p1"})}
-	sessions := []Session{parseSession(map[string]any{"@id": "Session/s1", "agent": "Agent/hermes",
+	sessions := []Session{parseSession(map[string]any{"@id": "Session/s1", "actor": "Actor/hermes",
 		"project": "Project/p1", "started_at": "2026-11-29T09:00:00Z"})}
 	activities := []Activity{parseActivity(map[string]any{"@id": "Activity/a1", "kind": "fix",
 		"summary": "s", "at": "2026-11-29T10:00:00Z", "session": "Session/s1",
 		"mentions": []any{"Concept/c1"}})}
 	concepts := []Concept{parseConcept(map[string]any{"@id": "Concept/c1", "label": "c1"})}
-	g := BuildGraph(agents, projects, sessions, activities, nil, concepts, nil, nil)
+	g := BuildGraph(actors, projects, sessions, activities, nil, concepts, nil, nil)
 	if len(g.Nodes) != 5 {
 		t.Fatalf("expected 5 nodes, got %d: %+v", len(g.Nodes), g.Nodes)
 	}
 	wantLinks := map[string]bool{
-		"Session/s1|agent|Agent/hermes":   false,
+		"Session/s1|actor|Actor/hermes":   false,
 		"Session/s1|project|Project/p1":   false,
 		"Activity/a1|session|Session/s1":  false,
 		"Activity/a1|mentions|Concept/c1": false,
@@ -73,7 +73,7 @@ func TestBuildGraphDiscoveredInDirection(t *testing.T) {
 // activities+knowledge only, and the node/link sets are exactly these.
 func TestFetchGraphFiltersLive(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Graph One"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Graph One"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := CmdLog([]string{"--kind", "fix", "--summary", "in graph one"}); err != nil {
@@ -86,7 +86,7 @@ func TestFetchGraphFiltersLive(t *testing.T) {
 	if err := CmdSession([]string{"end"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Graph Two"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Graph Two"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := CmdLog([]string{"--kind", "fix", "--summary", "in graph two"}); err != nil {
@@ -136,7 +136,7 @@ func TestFetchGraphFiltersLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	p1 := ids(g)
-	if !p1["Project/graph-two"] || !p1["Agent/hermes"] {
+	if !p1["Project/graph-two"] || !p1["Actor/hermes"] {
 		t.Fatalf("project filter must keep other projects/agents: %v", p1)
 	}
 	// the backdated docs hang off graph one's session, so they stay in
@@ -166,7 +166,7 @@ func TestFetchGraphFiltersLive(t *testing.T) {
 	if fresh["Activity/old"] || fresh["Knowledge/oldk"] {
 		t.Fatalf("days filter must drop backdated docs: %v", fresh)
 	}
-	if !fresh["Project/graph-one"] || !fresh["Agent/hermes"] {
+	if !fresh["Project/graph-one"] || !fresh["Actor/hermes"] {
 		t.Fatalf("days filter must keep projects/agents/sessions: %v", fresh)
 	}
 
@@ -196,9 +196,9 @@ func TestFetchGraphFiltersLive(t *testing.T) {
 // direction); an absent parent emits no link.
 func TestBuildGraphParentLink(t *testing.T) {
 	sessions := []Session{
-		parseSession(map[string]any{"@id": "Session/s0", "agent": "Agent/hermes",
+		parseSession(map[string]any{"@id": "Session/s0", "actor": "Actor/hermes",
 			"project": "Project/p1", "started_at": "2026-12-01T09:00:00Z"}),
-		parseSession(map[string]any{"@id": "Session/s1", "agent": "Agent/hermes",
+		parseSession(map[string]any{"@id": "Session/s1", "actor": "Actor/hermes",
 			"project": "Project/p1", "started_at": "2026-12-01T10:00:00Z", "parent": "Session/s0"}),
 	}
 	g := BuildGraph(nil, nil, sessions, nil, nil, nil, nil, nil)
@@ -231,11 +231,11 @@ func TestBuildGraphParentLink(t *testing.T) {
 // builder decides — and no rel outside the 13-rel normative set may leak.
 func TestFetchGraphParentLinkLive(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Parent Graph"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Parent Graph"}); err != nil {
 		t.Fatal(err)
 	}
 	parent, _, _ := ReadState()
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Parent Graph",
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Parent Graph",
 		"--parent-session", parent.SessionID}); err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +247,7 @@ func TestFetchGraphParentLinkLive(t *testing.T) {
 	}
 	want := child.SessionID + "|parent|" + parent.SessionID
 	allowedRels := map[string]bool{
-		"agent": true, "project": true, "session": true, "part_of": true,
+		"actor": true, "project": true, "session": true, "part_of": true,
 		"mentions": true, "produced": true, "related_to": true,
 		"discovered_in": true, "about": true, "supersedes": true,
 		"repositories": true, "repository": true, "parent": true, // 13 rels (§3.2)
@@ -273,7 +273,7 @@ func TestFetchGraphParentLinkLive(t *testing.T) {
 func TestBuildGraphRepository(t *testing.T) {
 	projects := []Project{parseProject(map[string]any{"@id": "Project/p1", "name": "p1",
 		"repositories": []any{"Repository/aglog"}})}
-	sessions := []Session{parseSession(map[string]any{"@id": "Session/s1", "agent": "Agent/hermes",
+	sessions := []Session{parseSession(map[string]any{"@id": "Session/s1", "actor": "Actor/hermes",
 		"project": "Project/p1", "started_at": "2026-12-01T09:00:00Z", "repository": "Repository/aglog"})}
 	artifacts := []Artifact{parseArtifact(map[string]any{"@id": "Artifact/a1",
 		"path": "64a61b1", "at": "2026-12-01T10:00:00Z", "repository": "Repository/aglog"})}
@@ -300,7 +300,7 @@ func TestBuildGraphRepository(t *testing.T) {
 		"Artifact/a1|repository|Repository/aglog":  false,
 	}
 	allowedRels := map[string]bool{
-		"agent": true, "project": true, "session": true, "part_of": true,
+		"actor": true, "project": true, "session": true, "part_of": true,
 		"mentions": true, "produced": true, "related_to": true,
 		"discovered_in": true, "about": true, "supersedes": true,
 		"repositories": true, "repository": true,
@@ -338,7 +338,7 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 		t.Fatalf("branch must be isa-triple + conds + ReadDocument: %v", first)
 	}
 	class := first[0]["object"].(map[string]any)["node"]
-	if class != "@schema:Agent" {
+	if class != "@schema:Actor" {
 		t.Fatalf("first branch must be Agent, got %v", class)
 	}
 	// 8th branch: Repository — isa-triple + ReadDocument, no filters
@@ -417,7 +417,7 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 // no node/link kinds leaked beyond the 8-kind contract.
 func TestFetchGraphRepositoryLive(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Repo Graph",
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Repo Graph",
 		"--repo", "aglog", "--repo-remote", "https://example.com/aglog.git",
 		"--repo-path", "/Volumes/Development/hermes-rw/aglog"}); err != nil {
 		t.Fatal(err)
@@ -456,7 +456,7 @@ func TestFetchGraphRepositoryLive(t *testing.T) {
 	if repoNode.Type != "Repository" || repoNode.Label != "aglog" {
 		t.Fatalf("repo node must be kind Repository, label = name, got %+v", repoNode)
 	}
-	wantKinds := map[string]bool{"Agent": true, "Project": true, "Session": true,
+	wantKinds := map[string]bool{"Actor": true, "Project": true, "Session": true,
 		"Activity": true, "Artifact": true, "Repository": true}
 	for k := range kinds {
 		if !wantKinds[k] {
@@ -545,7 +545,7 @@ func TestWorkstreamWoqlQueryAST(t *testing.T) {
 // live server, with deliberately out-of-order documents.
 func TestCollectWorkstreamSortsLive(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Sort Pin"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Sort Pin"}); err != nil {
 		t.Fatal(err)
 	}
 	st, _, _ := ReadState()
@@ -555,9 +555,9 @@ func TestCollectWorkstreamSortsLive(t *testing.T) {
 	c := NewClient(LoadConfig())
 	// insert out of chronological order: late session first, early second
 	if _, err := c.Post([]map[string]any{
-		{"@type": "Session", "@id": "Session/late", "agent": "Agent/hermes",
+		{"@type": "Session", "@id": "Session/late", "actor": "Actor/hermes",
 			"project": "Project/sort-pin", "started_at": "2026-06-02T09:00:00Z", "summary": "late"},
-		{"@type": "Session", "@id": "Session/early", "agent": "Agent/hermes",
+		{"@type": "Session", "@id": "Session/early", "actor": "Actor/hermes",
 			"project": "Project/sort-pin", "started_at": "2026-06-01T09:00:00Z", "summary": "early"},
 		{"@type": "Activity", "@id": "Activity/late-act", "kind": "fix", "summary": "late act",
 			"at": "2026-06-02T10:00:00Z", "session": "Session/late", "mentions": []any{}, "produced": []any{}, "related_to": []any{}},

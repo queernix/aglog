@@ -31,6 +31,16 @@ func CmdLog(args []string) error {
 	repo := fs.String("repo", "", "repository slug — attaches Artifact.repository to every artifact of this entry")
 	outcome := fs.String("outcome", "", "ok|failed|blocked (structured result of this activity)")
 	commit := fs.String("commit", "", "commit hash — pins the repo state as one artifact {path: hash, commit: hash}")
+	// --actor is repeatable (pair-work sets): name (pre-existing actor) or
+	// name:type (may create a new actor with explicit provenance). Absent
+	// resolves to [session.actor] at write time — every stored activity is
+	// self-describing (Task 18g).
+	var actorSpecs []string
+	fs.Func("actor", "actor attribution, repeatable: name or name:type (type: "+allowedActorTypes()+")",
+		func(s string) error {
+			actorSpecs = append(actorSpecs, s)
+			return nil
+		})
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -76,12 +86,25 @@ func CmdLog(args []string) error {
 		}
 		sid = st.SessionID
 	}
-	agent := st.Agent
-	if agent == "" {
-		agent = "aglog"
+	actor := st.Actor
+	if actor == "" {
+		actor = "aglog"
+	}
+	// --actor specs (Task 18g): validate the name:type segments BEFORE any
+	// write — an invalid actor_type is a usage error, not a DB error.
+	for _, spec := range actorSpecs {
+		if _, err := parseActorSpec(spec); err != nil {
+			return err
+		}
 	}
 
 	c := NewClient(LoadConfig())
+	// Activity-level attribution (Task 18g): resolve the actors set BEFORE
+	// any ensure-write so a bad spec records nothing at all.
+	actorIDs, err := resolveActivityActors(c, actorSpecs, sid)
+	if err != nil {
+		return err
+	}
 	mentionIDs, err := EnsureConcepts(c, splitCSV(*mentions))
 	if err != nil {
 		return err
@@ -104,11 +127,11 @@ func CmdLog(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := attachArtifactCommit(c, id, *commit, agent); err != nil {
+		if err := attachArtifactCommit(c, id, *commit, actor); err != nil {
 			return err
 		}
 		if repoID != "" {
-			if err := attachArtifactRepository(c, id, repoID, agent); err != nil {
+			if err := attachArtifactRepository(c, id, repoID, actor); err != nil {
 				return err
 			}
 		}
@@ -120,7 +143,7 @@ func CmdLog(args []string) error {
 			return err
 		}
 		if repoID != "" {
-			if err := attachArtifactRepository(c, id, repoID, agent); err != nil {
+			if err := attachArtifactRepository(c, id, repoID, actor); err != nil {
 				return err
 			}
 		}
@@ -149,6 +172,7 @@ func CmdLog(args []string) error {
 		"session":  sid,
 		"mentions": mentionIDs,  // Set: emitted explicitly (rc3: optional-on-insert; [] beats absent)
 		"produced": artifactIDs, // Set: emitted explicitly (rc3: optional-on-insert; [] beats absent)
+		"actors":   actorIDs,    // Set: written EXPLICITLY (never empty — default resolves [session.actor])
 	}
 	if detailStr != "" {
 		doc["detail"] = detailStr
@@ -163,7 +187,7 @@ func CmdLog(args []string) error {
 		doc["outcome"] = *outcome
 	}
 
-	ids, err := c.Post([]map[string]any{doc}, agent, fmt.Sprintf("%s: %s", *kind, *summary), false)
+	ids, err := c.Post([]map[string]any{doc}, actor, fmt.Sprintf("%s: %s", *kind, *summary), false)
 	if err != nil {
 		return err
 	}

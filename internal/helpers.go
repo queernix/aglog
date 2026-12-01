@@ -103,23 +103,6 @@ func createRaceDoc(c *Client, id string, postErr error) (map[string]any, bool) {
 	return doc, true
 }
 
-// EnsureAgent returns the Agent id, creating the document when absent.
-func EnsureAgent(c *Client, name string) (string, error) {
-	id := "Agent/" + Slugify(name)
-	_, found, err := c.GetOne(id)
-	if err != nil {
-		return "", err
-	}
-	if !found {
-		if _, err := c.Post([]map[string]any{{"@type": "Agent", "@id": id, "name": name}}, "aglog", "ensure agent "+name, false); err != nil {
-			if _, won := createRaceDoc(c, id, err); !won {
-				return "", err
-			}
-		}
-	}
-	return id, nil
-}
-
 // EnsureProject returns the Project id, creating it when absent (desc only used at creation).
 func EnsureProject(c *Client, name, desc string) (string, error) {
 	id := "Project/" + Slugify(name)

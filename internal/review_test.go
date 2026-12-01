@@ -214,20 +214,20 @@ func seedReviewDB(t *testing.T, c *Client) time.Time {
 		t.Fatal(err)
 	}
 	docs := []map[string]any{
-		{"@type": "Agent", "@id": "Agent/hermes", "name": "hermes"},
+		{"@type": "Actor", "@id": "Actor/hermes", "name": "hermes", "actor_type": "agent"},
 		{"@type": "Project", "@id": "Project/stale", "name": "stale"},
 		{"@type": "Project", "@id": "Project/fresh", "name": "fresh"},
 		{"@type": "Project", "@id": "Project/nosessions", "name": "no sessions"},
 		{"@type": "Project", "@id": "Project/nostart", "name": "no start"},
 		// stale: only sessions older than the 30-day cutoff
-		{"@type": "Session", "@id": "Session/old1", "agent": "Agent/hermes",
+		{"@type": "Session", "@id": "Session/old1", "actor": "Actor/hermes",
 			"project": "Project/stale", "started_at": "2026-08-01T10:00:00Z"},
-		{"@type": "Session", "@id": "Session/old2", "agent": "Agent/hermes",
+		{"@type": "Session", "@id": "Session/old2", "actor": "Actor/hermes",
 			"project": "Project/stale", "started_at": "2026-07-01T10:00:00Z"},
-		{"@type": "Session", "@id": "Session/new", "agent": "Agent/hermes",
+		{"@type": "Session", "@id": "Session/new", "actor": "Actor/hermes",
 			"project": "Project/fresh", "started_at": "2026-11-29T10:00:00Z"},
 		// session without started_at must NOT make its project stale
-		{"@type": "Session", "@id": "Session/nostart", "agent": "Agent/hermes",
+		{"@type": "Session", "@id": "Session/nostart", "actor": "Actor/hermes",
 			"project": "Project/nostart"},
 		{"@type": "Activity", "@id": "Activity/a1", "kind": "fix", "summary": "s",
 			"at": "2026-11-29T10:00:00Z", "session": "Session/new",

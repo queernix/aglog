@@ -12,7 +12,7 @@
     {
       "@id": "Session/s1",
       "@type": "Session",
-      "agent": "Agent/hermes",
+      "actor": "Actor/hermes",
       "project": "Project/xdmod",
       "repository": "Repository/aglog",
       "started_at": "2026-11-29T09:00:00Z",
@@ -21,7 +21,7 @@
     {
       "@id": "Session/s2",
       "@type": "Session",
-      "agent": "Agent/hermes",
+      "actor": "Actor/hermes",
       "parent": "Session/s1",
       "project": "Project/xdmod",
       "started_at": "2026-11-29T12:00:00Z",
@@ -32,6 +32,9 @@
     {
       "@id": "Activity/a1",
       "@type": "Activity",
+      "actors": [
+        "Actor/hermes"
+      ],
       "at": "2026-11-29T10:00:00Z",
       "kind": "fix",
       "mentions": [
@@ -45,6 +48,9 @@
     {
       "@id": "Activity/a2",
       "@type": "Activity",
+      "actors": [
+        "Actor/hermes"
+      ],
       "at": "2026-11-29T11:00:00Z",
       "kind": "implement",
       "mentions": [],
@@ -62,6 +68,9 @@
     {
       "@id": "Activity/a3",
       "@type": "Activity",
+      "actors": [
+        "Actor/hermes"
+      ],
       "at": "2026-11-29T12:30:00Z",
       "kind": "verify",
       "mentions": [
@@ -71,6 +80,22 @@
       "related_to": [],
       "session": "Session/s2",
       "summary": "acceptance smoke: booted the serve tour (residue — no outcome recorded)"
+    },
+    {
+      "@id": "Activity/a4",
+      "@type": "Activity",
+      "actors": [
+        "Actor/jamie"
+      ],
+      "at": "2026-11-29T13:00:00Z",
+      "kind": "decide",
+      "mentions": [
+        "Concept/sacct"
+      ],
+      "outcome": "ok",
+      "produced": [],
+      "session": "Session/s1",
+      "summary": "pair review of csv export with jamie (human co-author)"
     }
   ],
   "knowledge": [

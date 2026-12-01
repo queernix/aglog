@@ -10,12 +10,14 @@ import (
 
 // predicateCardinality: true = Set (append, dedup), false = single-valued (overwrite).
 // Covers every edge the schema defines that is curatable post-hoc, including
+// Session.actor + Activity.actors (Task 18g — "actor" replaced "agent"),
 // Session.parent (18f) and the three Repository edges (18e):
 // Session.repository / Artifact.repository (single), Project.repositories (Set).
 var predicateCardinality = map[string]bool{
 	"mentions": true, "produced": true, "related_to": true, "about": true,
+	"actors":  true,
 	"part_of": false, "supersedes": false, "discovered_in": false,
-	"project": false, "session": false, "agent": false,
+	"project": false, "session": false, "actor": false,
 	"parent": false, "repository": false, "repositories": true,
 }
 
@@ -57,8 +59,8 @@ func ApplyLink(c *Client, subject, pred, object, author string) (string, error) 
 		return "", sentinelErrorf(ErrNotFound, "object %s not found", object)
 	}
 	if author == "" {
-		if st, ok, _ := ReadState(); ok && st.Agent != "" {
-			author = st.Agent
+		if st, ok, _ := ReadState(); ok && st.Actor != "" {
+			author = st.Actor
 		}
 	}
 	if author == "" {

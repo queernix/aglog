@@ -114,7 +114,7 @@ func TestMCPToolsListed(t *testing.T) {
 
 func TestMCPQueryHits(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "MCP Query"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "MCP Query"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := CmdLog([]string{"--kind", "implement", "--summary", "built the typed vector fallback wrappers"}); err != nil {
@@ -165,7 +165,7 @@ func TestMCPQueryHits(t *testing.T) {
 
 func TestMCPQueryCountCapsEachKind(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "MCP Query Cap"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "MCP Query Cap"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, s := range []string{"capmote lesson one", "capmote lesson two"} {
@@ -201,7 +201,7 @@ func TestMCPQueryNoMatches(t *testing.T) {
 
 func TestMCPLogRoundTrip(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "MCP Log"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "MCP Log"}); err != nil {
 		t.Fatal(err)
 	}
 	cs := newMCPSession(t)
@@ -259,7 +259,7 @@ func TestMCPLogRoundTrip(t *testing.T) {
 
 func TestMCPLogCommitRoundTrip(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "MCP Commit"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "MCP Commit"}); err != nil {
 		t.Fatal(err)
 	}
 	cs := newMCPSession(t)
@@ -286,7 +286,7 @@ func TestMCPLogCommitRoundTrip(t *testing.T) {
 
 func TestMCPLogValidationErrors(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "MCP Log Errors"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "MCP Log Errors"}); err != nil {
 		t.Fatal(err)
 	}
 	cs := newMCPSession(t)
@@ -312,7 +312,7 @@ func TestMCPLogValidationErrors(t *testing.T) {
 
 func TestMCPKnowRoundTrip(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "MCP Know"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "MCP Know"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := CmdLog([]string{"--kind", "investigate", "--summary", "seed activity"}); err != nil {
@@ -359,7 +359,7 @@ func TestMCPSessionChain(t *testing.T) {
 	cs := newMCPSession(t)
 	// start
 	res := mcpCall(t, cs, "aglog_session", map[string]any{
-		"action": "start", "agent": "hermes", "project": "MCP Chain", "summary": "chain via mcp",
+		"action": "start", "actor": "hermes", "project": "MCP Chain", "summary": "chain via mcp",
 	})
 	var startOut mcpSessionOut
 	mcpDecode(t, res, &startOut)
@@ -370,7 +370,7 @@ func TestMCPSessionChain(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("state: found=%v err=%v", found, err)
 	}
-	if st.SessionID != startOut.ID || st.Agent != "hermes" || st.ProjectID != "Project/mcp-chain" {
+	if st.SessionID != startOut.ID || st.Actor != "hermes" || st.ProjectID != "Project/mcp-chain" {
 		t.Fatalf("state = %+v, want session %s", st, startOut.ID)
 	}
 	// log
@@ -417,7 +417,7 @@ func TestMCPSessionChain(t *testing.T) {
 
 func TestMCPSessionTelemetry(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "MCP Parent"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "MCP Parent"}); err != nil {
 		t.Fatal(err)
 	}
 	st, _, err := ReadState()
@@ -428,7 +428,7 @@ func TestMCPSessionTelemetry(t *testing.T) {
 	cs := newMCPSession(t)
 	res := mcpCall(t, cs, "aglog_session", map[string]any{
 		"action":         "start",
-		"agent":          "hermes",
+		"actor":          "hermes",
 		"project":        "MCP Telemetry",
 		"model":          "glm-5.3",
 		"provider":       "litellm",
@@ -477,17 +477,17 @@ func TestMCPSessionEndWithoutState(t *testing.T) {
 	mcpExpectError(t, cs, "aglog_session", map[string]any{"action": "end"}, "no active session")
 }
 
-func TestMCPSessionStartRequiresAgentAndProject(t *testing.T) {
+func TestMCPSessionStartRequiresActorAndProject(t *testing.T) {
 	setupCmdDB(t)
 	cs := newMCPSession(t)
-	mcpExpectError(t, cs, "aglog_session", map[string]any{"action": "start", "agent": "hermes"}, "agent and project")
-	mcpExpectError(t, cs, "aglog_session", map[string]any{"action": "start", "project": "No Agent"}, "agent and project")
+	mcpExpectError(t, cs, "aglog_session", map[string]any{"action": "start", "actor": "hermes"}, "actor and project")
+	mcpExpectError(t, cs, "aglog_session", map[string]any{"action": "start", "project": "No Actor"}, "actor and project")
 	mcpExpectError(t, cs, "aglog_session", map[string]any{"action": "rewind"}, "rewind does not equal any of")
 }
 
 func TestMCPLogKnowAfterCLISessionEnd(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "CLI Ended"}); err != nil {
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "CLI Ended"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := CmdSession([]string{"end"}); err != nil {
@@ -560,7 +560,7 @@ func TestMCPStdioSmoke(t *testing.T) {
 	}
 
 	res := mcpCall(t, cs, "aglog_session", map[string]any{
-		"action": "start", "agent": "hermes", "project": "Stdio Smoke",
+		"action": "start", "actor": "hermes", "project": "Stdio Smoke",
 	})
 	var startOut mcpSessionOut
 	mcpDecode(t, res, &startOut)
@@ -590,4 +590,59 @@ func TestMCPStdioSmoke(t *testing.T) {
 	if err := cs.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
+}
+
+// TestMCPActorFields pins the Task 18g actor surface of the MCP tools:
+// aglog_session start takes actor + actor_type (enum-validated, default agent)
+// and aglog_log takes actors entries — name resolves only pre-existing
+// actors, name:type creates with explicit provenance, absent resolves to
+// [session.actor] at write time (the CLI --actor semantics, verbatim).
+func TestMCPActorFields(t *testing.T) {
+	setupCmdDB(t)
+	cs := newMCPSession(t)
+
+	// session start via MCP with a human actor_type
+	res := mcpCall(t, cs, "aglog_session", map[string]any{
+		"action": "start", "actor": "hermes", "actor_type": "human", "project": "MCP Actors",
+	})
+	var startOut mcpSessionOut
+	mcpDecode(t, res, &startOut)
+	c := NewClient(LoadConfig())
+	hermes, found, err := c.GetOne("Actor/hermes")
+	if err != nil || !found {
+		t.Fatalf("Actor/hermes missing: %v %v", found, err)
+	}
+	if str(hermes, "actor_type") != "human" {
+		t.Fatalf("actor_type must land on the actor doc: %v", hermes)
+	}
+
+	// default actors: log without the field resolves [session.actor]
+	res = mcpCall(t, cs, "aglog_log", map[string]any{"kind": "implement", "summary": "default actor"})
+	var logOut mcpLogOut
+	mcpDecode(t, res, &logOut)
+	doc, _, _ := c.GetOne(logOut.ID)
+	if got := idList(doc, "actors"); len(got) != 1 || got[0] != "Actor/hermes" {
+		t.Fatalf("default actors = %v, want [Actor/hermes]", got)
+	}
+
+	// name:type creates a new actor; the activity carries the deviation set
+	res = mcpCall(t, cs, "aglog_log", map[string]any{"kind": "decide", "summary": "pair decision",
+		"actors": []string{"jamie:human"}})
+	mcpDecode(t, res, &logOut)
+	doc, _, _ = c.GetOne(logOut.ID)
+	if got := idList(doc, "actors"); len(got) != 1 || got[0] != "Actor/jamie" {
+		t.Fatalf("deviating actors = %v, want [Actor/jamie]", got)
+	}
+	jamie, found, _ := c.GetOne("Actor/jamie")
+	if !found || str(jamie, "actor_type") != "human" {
+		t.Fatalf("jamie must exist with explicit human provenance: %v", jamie)
+	}
+
+	// bare name resolves only a pre-existing actor — unknown is an error
+	mcpExpectError(t, cs, "aglog_log", map[string]any{"kind": "verify", "summary": "ghost",
+		"actors": []string{"ghost"}}, "a new actor requires a type segment")
+
+	// invalid actor_type is rejected by the enum schema before the handler
+	mcpExpectError(t, cs, "aglog_session", map[string]any{"action": "start",
+		"actor": "bogus", "actor_type": "robot", "project": "Nope"}, "does not equal any of")
 }
