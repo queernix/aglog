@@ -61,7 +61,7 @@ The Aglog desktop application is the human-facing inspector for the agent activi
 
 ### 3.2 Endpoints
 
-All timestamps are RFC 3339 UTC (`2026-11-30T14:22:33Z`). Document ids are aglog ids (`Concept/cert-manager`). Document field names are exactly the aglog schema property names (`kind`, `summary`, `at`, `session`, `mentions`, `produced`, `related_to`, `part_of`, `statement`, `detail`, `discovered_in`, `about`, `supersedes`, `label`, `path`, `name`, `description`, `status`, `started_at`, `ended_at`, `cwd`, `agent`, `project`). Required Set-valued fields always appear as arrays (possibly empty).
+All timestamps are RFC 3339 UTC (`2026-11-30T14:22:33Z`). Document ids are aglog ids (`Concept/cert-manager`). Document field names are exactly the aglog schema property names (`kind`, `summary`, `at`, `session`, `mentions`, `produced`, `related_to`, `part_of`, `statement`, `detail`, `discovered_in`, `about`, `supersedes`, `label`, `path`, `name`, `description`, `status`, `started_at`, `ended_at`, `cwd`, `agent`, `project`, `remote`, `repository`, `repositories`). Required Set-valued fields always appear as arrays (possibly empty).
 
 **Parameter defaults (normative):**
 
@@ -95,8 +95,8 @@ Node-link graph. `days=0` (default) = all time; `N>0` limits Activity/Knowledge 
   "links": [ { "source": "Activity/0198…", "target": "Concept/sacct", "rel": "mentions" } ]
 }
 ```
-- `node.type` ∈ {`Agent`, `Project`, `Session`, `Activity`, `Knowledge`, `Concept`, `Artifact`} (normative set).
-- `link.rel` ∈ {`agent`, `project`, `session`, `part_of`, `mentions`, `produced`, `related_to`, `discovered_in`, `about`, `supersedes`} (normative set).
+- `node.type` ∈ {`Agent`, `Project`, `Session`, `Activity`, `Knowledge`, `Concept`, `Artifact`, `Repository`} (normative set).
+- `link.rel` ∈ {`agent`, `project`, `session`, `part_of`, `mentions`, `produced`, `related_to`, `discovered_in`, `about`, `supersedes`, `repository`, `repositories`} (normative set).
 - Edge direction = triple direction: source is the subject, target the object.
 
 #### `GET /api/v1/doc?id=<id>`
@@ -338,6 +338,7 @@ Both MUST consume `spec/fixtures/v1` in client tests and pass the same behaviora
 **Change log**
 - 2026-11-30 (1.0 draft, pre-release): clarification pass — §3.1 error-envelope scope made explicit (matched endpoints only; mux-level 404/405 exempt), §3.2 parameter-defaults table added, §3.2 review example hint aligned with implementation text, §3.3 rewritten as an explicit fixture inventory (adds `graph-empty`, `doc`, `projects`, `workstream.md`, `link`, and the remaining error envelopes; `server_error` excluded as not deterministically emittable). Fixture set corrected pre-release: `discovered_in` edges emit in triple direction per §3.2 (Knowledge is the source). No clients have shipped; no `/api/v2` bump required. All changes additive or clarifying within v1.
 - 2026-11-30 (1.0 draft, pre-release): §3.2 days rule extended — negative values are clamped to `0` alongside non-integer values (robustness batch; no shape changes).
+- 2026-12-01 (1.0 draft, pre-release): §3.2 — `/api/v1/graph` gains `Repository` as an 8th `node.type`, with new `link.rel`s `repositories` (Project→Repository) and `repository` (Session→Repository, Artifact→Repository); document field enumeration gains `remote`, `repository`, `repositories`. `Repository` nodes are not subject to the `project` filter (like Agent/Concept/Artifact, they are global workspace context). User-approved additive change while no clients have shipped; fixtures `graph.json` and `timeline.json` regenerated in the same commit; no `/api/v2` bump required.
 
 ## 9. References
 

@@ -399,9 +399,11 @@ var fixtureFiles = []string{
 func writeFixturesTo(t *testing.T, dir string) {
 	t.Helper()
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	projects := []Project{parseProject(map[string]any{"@id": "Project/xdmod", "name": "xdmod", "description": "portal"})}
+	projects := []Project{parseProject(map[string]any{"@id": "Project/xdmod", "name": "xdmod",
+		"description": "portal", "repositories": []any{"Repository/aglog"}})}
 	sessions := []Session{parseSession(map[string]any{"@id": "Session/s1", "agent": "Agent/hermes",
-		"project": "Project/xdmod", "started_at": "2026-11-29T09:00:00Z", "summary": "debugging"})}
+		"project": "Project/xdmod", "started_at": "2026-11-29T09:00:00Z", "summary": "debugging",
+		"repository": "Repository/aglog"})}
 	activities := []Activity{
 		parseActivity(map[string]any{"@id": "Activity/a1", "kind": "fix",
 			"summary": "fixed parser regex", "at": "2026-11-29T10:00:00Z", "session": "Session/s1",
@@ -426,7 +428,13 @@ func writeFixturesTo(t *testing.T, dir string) {
 	agents := []Agent{parseAgent(map[string]any{"@id": "Agent/hermes", "name": "hermes"})}
 	// The Artifact completes the §3.2 node-type set (all 7).
 	artifacts := []Artifact{parseArtifact(map[string]any{"@id": "Artifact/report-csv",
-		"path": "report.csv", "kind": "report", "at": "2026-11-29T11:15:00Z"})}
+		"path": "report.csv", "kind": "report", "at": "2026-11-29T11:15:00Z",
+		"repository": "Repository/aglog"})}
+	// Task 18e: the Repository node completes the 8-kind node-type set; the
+	// seed corpus carries all three new edge kinds (project.repositories,
+	// session.repository, artifact.repository).
+	repositories := []Repository{parseRepository(map[string]any{"@id": "Repository/aglog",
+		"name": "aglog", "remote": "https://example.com/aglog.git"})}
 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -455,8 +463,8 @@ func writeFixturesTo(t *testing.T, dir string) {
 
 	// Full §3.3 inventory.
 	write("meta.json", map[string]any{"product": "aglog", "version": aglogVersion, "api": 1, "database": "admin/agentlog", "up": true})
-	write("graph.json", BuildGraph(agents, projects, sessions, activities, knowledge, concepts, artifacts))
-	write("graph-empty.json", BuildGraph(nil, nil, nil, nil, nil, nil, nil))
+	write("graph.json", BuildGraph(agents, projects, sessions, activities, knowledge, concepts, artifacts, repositories))
+	write("graph-empty.json", BuildGraph(nil, nil, nil, nil, nil, nil, nil, nil))
 	write("doc.json", map[string]any{"@type": "Concept", "@id": "Concept/sacct", "label": "sacct"})
 	write("projects.json", buildProjectsList(projects))
 	write("timeline.json", WorkstreamData{Project: projects[0], Sessions: sessions, Activities: activities, Knowledge: knowledge})

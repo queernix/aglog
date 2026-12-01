@@ -15,7 +15,7 @@ func TestBuildGraph(t *testing.T) {
 		"summary": "s", "at": "2026-11-29T10:00:00Z", "session": "Session/s1",
 		"mentions": []any{"Concept/c1"}})}
 	concepts := []Concept{parseConcept(map[string]any{"@id": "Concept/c1", "label": "c1"})}
-	g := BuildGraph(agents, projects, sessions, activities, nil, concepts, nil)
+	g := BuildGraph(agents, projects, sessions, activities, nil, concepts, nil, nil)
 	if len(g.Nodes) != 5 {
 		t.Fatalf("expected 5 nodes, got %d: %+v", len(g.Nodes), g.Nodes)
 	}
@@ -37,7 +37,7 @@ func TestBuildGraph(t *testing.T) {
 		}
 	}
 	// empty graph must serialize as [] — never null (API contract, spec §3.1)
-	b, err := json.Marshal(BuildGraph(nil, nil, nil, nil, nil, nil, nil))
+	b, err := json.Marshal(BuildGraph(nil, nil, nil, nil, nil, nil, nil, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestBuildGraphDiscoveredInDirection(t *testing.T) {
 	knowledge := []Knowledge{parseKnowledge(map[string]any{"@id": "Knowledge/k1",
 		"statement": "ElapsedRaw is seconds", "at": "2026-11-29T10:05:00Z",
 		"discovered_in": "Activity/a1", "about": []any{}})}
-	g := BuildGraph(nil, nil, nil, nil, knowledge, nil, nil)
+	g := BuildGraph(nil, nil, nil, nil, knowledge, nil, nil, nil)
 	want := "Knowledge/k1|discovered_in|Activity/a1"
 	for _, l := range g.Links {
 		if l.Rel != "discovered_in" {
@@ -190,16 +190,71 @@ func TestFetchGraphFiltersLive(t *testing.T) {
 	}
 }
 
+// TestBuildGraphRepository pins the Repository node mapping (kind
+// "Repository", label = name) and EXACTLY three new link predicates —
+// Project.repositories, Session.repository, Artifact.repository (Task 18e).
+// No other new rel may leak into the payload.
+func TestBuildGraphRepository(t *testing.T) {
+	projects := []Project{parseProject(map[string]any{"@id": "Project/p1", "name": "p1",
+		"repositories": []any{"Repository/aglog"}})}
+	sessions := []Session{parseSession(map[string]any{"@id": "Session/s1", "agent": "Agent/hermes",
+		"project": "Project/p1", "started_at": "2026-12-01T09:00:00Z", "repository": "Repository/aglog"})}
+	artifacts := []Artifact{parseArtifact(map[string]any{"@id": "Artifact/a1",
+		"path": "64a61b1", "at": "2026-12-01T10:00:00Z", "repository": "Repository/aglog"})}
+	repositories := []Repository{parseRepository(map[string]any{"@id": "Repository/aglog",
+		"name": "aglog", "remote": "https://example.com/aglog.git"})}
+	g := BuildGraph(nil, projects, sessions, nil, nil, nil, artifacts, repositories)
+
+	var repoNode *Node
+	for i, n := range g.Nodes {
+		if n.ID == "Repository/aglog" {
+			repoNode = &g.Nodes[i]
+		}
+	}
+	if repoNode == nil {
+		t.Fatalf("Repository node missing: %+v", g.Nodes)
+	}
+	if repoNode.Type != "Repository" || repoNode.Label != "aglog" {
+		t.Fatalf("repo node must be kind Repository with label = name, got %+v", repoNode)
+	}
+
+	want := map[string]bool{
+		"Project/p1|repositories|Repository/aglog": false,
+		"Session/s1|repository|Repository/aglog":   false,
+		"Artifact/a1|repository|Repository/aglog":  false,
+	}
+	allowedRels := map[string]bool{
+		"agent": true, "project": true, "session": true, "part_of": true,
+		"mentions": true, "produced": true, "related_to": true,
+		"discovered_in": true, "about": true, "supersedes": true,
+		"repositories": true, "repository": true,
+	}
+	for _, l := range g.Links {
+		if !allowedRels[l.Rel] {
+			t.Fatalf("leaked link rel %q: %+v", l.Rel, l)
+		}
+		k := l.Source + "|" + l.Rel + "|" + l.Target
+		if _, ok := want[k]; ok {
+			want[k] = true
+		}
+	}
+	for k, seen := range want {
+		if !seen {
+			t.Fatalf("missing repo link %s in %+v", k, g.Links)
+		}
+	}
+}
+
 // TestGraphWoqlQueryAST pins the pushed-down filters in the generated WOQL
 // AST: one Or over per-type branches (rdf:type + ReadDocument), project
 // scope as join triples on the session→activity→discovered_in chain, days
 // as a Gte over a typed xsd:dateTime literal.
 func TestGraphWoqlQueryAST(t *testing.T) {
-	// no filters: 7 plain branches
+	// no filters: 8 plain branches (7 document types + Repository, Task 18e)
 	q := graphWoqlQuery(GraphOptions{}, "")
 	ors := q["or"].([]map[string]any)
-	if len(ors) != 7 {
-		t.Fatalf("expected 7 type branches, got %d", len(ors))
+	if len(ors) != 8 {
+		t.Fatalf("expected 8 type branches, got %d", len(ors))
 	}
 	first := ors[0]["and"].([]map[string]any)
 	if first[0]["@type"] != "Triple" || first[len(first)-1]["@type"] != "ReadDocument" {
@@ -209,12 +264,18 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 	if class != "@schema:Agent" {
 		t.Fatalf("first branch must be Agent, got %v", class)
 	}
+	// 8th branch: Repository — isa-triple + ReadDocument, no filters
+	last := ors[7]["and"].([]map[string]any)
+	if last[0]["object"].(map[string]any)["node"] != "@schema:Repository" ||
+		last[len(last)-1]["@type"] != "ReadDocument" || len(last) != 2 {
+		t.Fatalf("8th branch must be plain Repository (isa + read): %v", last)
+	}
 
 	// project filter: session branch pins project, activity/knowledge chain through S/A
 	q = graphWoqlQuery(GraphOptions{ProjectID: "Project/p1"}, "")
 	ors = q["or"].([]map[string]any)
-	if len(ors) != 7 {
-		t.Fatalf("expected 7 type branches, got %d", len(ors))
+	if len(ors) != 8 {
+		t.Fatalf("expected 8 type branches, got %d", len(ors))
 	}
 	branchConds := func(i int) []map[string]any {
 		return ors[i]["and"].([]map[string]any)
@@ -270,6 +331,96 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 		if conds := ors[i]["and"].([]map[string]any); len(conds) != 2 {
 			t.Fatalf("branch %d must stay unfiltered: %v", i, conds)
 		}
+	}
+}
+
+// TestFetchGraphRepositoryLive is the Task 18e live parity gate: a seeded
+// repo + the three edge kinds must come back from the real server as a
+// Repository node with the right label, all three link kinds present, and
+// no node/link kinds leaked beyond the 8-kind contract.
+func TestFetchGraphRepositoryLive(t *testing.T) {
+	setupCmdDB(t)
+	if err := CmdSession([]string{"start", "--agent", "hermes", "--project", "Repo Graph",
+		"--repo", "aglog", "--repo-remote", "https://example.com/aglog.git",
+		"--repo-path", "/Volumes/Development/hermes-rw/aglog"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdLog([]string{"--kind", "implement", "--summary", "commit abc1234 (aglog)",
+		"--artifacts", "abc1234", "--repo", "aglog"}); err != nil {
+		t.Fatal(err)
+	}
+	// Project.repositories is not CLI-settable (many-to-many; curated by
+	// link/review passes) — seed it directly for the parity gate.
+	c := NewClient(LoadConfig())
+	proj, found, err := c.GetOne("Project/repo-graph")
+	if err != nil || !found {
+		t.Fatalf("project missing: found=%v err=%v", found, err)
+	}
+	proj["repositories"] = []any{"Repository/aglog"}
+	if err := c.Replace(proj, "tester", "seed project.repositories"); err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := FetchGraph(c, GraphOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]bool{}
+	var repoNode *Node
+	for i, n := range g.Nodes {
+		kinds[n.Type] = true
+		if n.ID == "Repository/aglog" {
+			repoNode = &g.Nodes[i]
+		}
+	}
+	if repoNode == nil {
+		t.Fatalf("Repository node missing from live graph: %+v", g.Nodes)
+	}
+	if repoNode.Type != "Repository" || repoNode.Label != "aglog" {
+		t.Fatalf("repo node must be kind Repository, label = name, got %+v", repoNode)
+	}
+	wantKinds := map[string]bool{"Agent": true, "Project": true, "Session": true,
+		"Activity": true, "Artifact": true, "Repository": true}
+	for k := range kinds {
+		if !wantKinds[k] {
+			t.Fatalf("leaked node kind %q (allowed: 8 kinds, no Knowledge/AglogQuery here)", k)
+		}
+	}
+	for k := range wantKinds {
+		if !kinds[k] {
+			t.Fatalf("missing node kind %q: %v", k, kinds)
+		}
+	}
+
+	wantLinks := map[string]bool{
+		"Project/repo-graph|repositories|Repository/aglog": false,
+	}
+	st, _, _ := ReadState()
+	sessRepo := st.SessionID + "|repository|Repository/aglog"
+	artRepo := ArtifactID("abc1234") + "|repository|Repository/aglog"
+	seenSess, seenArt := false, false
+	for _, l := range g.Links {
+		k := l.Source + "|" + l.Rel + "|" + l.Target
+		if k == sessRepo {
+			seenSess = true
+		}
+		if k == artRepo {
+			seenArt = true
+		}
+		if _, ok := wantLinks[k]; ok {
+			wantLinks[k] = true
+		}
+	}
+	for k, seen := range wantLinks {
+		if !seen {
+			t.Fatalf("missing link %s in %+v", k, g.Links)
+		}
+	}
+	if !seenSess {
+		t.Fatalf("session.repository link missing (%s) in %+v", sessRepo, g.Links)
+	}
+	if !seenArt {
+		t.Fatalf("artifact.repository link missing (%s) in %+v", artRepo, g.Links)
 	}
 }
 

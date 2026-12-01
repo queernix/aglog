@@ -42,18 +42,21 @@ func (d Agent) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
 
 type Project struct {
 	id, name, description, status, startedAt string
+	repositories                             []string
 }
 
-func (d Project) ID() string          { return d.id }
-func (d Project) Type() string        { return "Project" }
-func (d Project) Name() string        { return d.name }
-func (d Project) Description() string { return d.description }
-func (d Project) Status() string      { return d.status }
-func (d Project) StartedAt() string   { return d.startedAt }
+func (d Project) ID() string             { return d.id }
+func (d Project) Type() string           { return "Project" }
+func (d Project) Name() string           { return d.name }
+func (d Project) Description() string    { return d.description }
+func (d Project) Status() string         { return d.status }
+func (d Project) StartedAt() string      { return d.startedAt }
+func (d Project) Repositories() []string { return d.repositories }
 
 func parseProject(raw map[string]any) Project {
 	return Project{id: str(raw, "@id"), name: str(raw, "name"), description: str(raw, "description"),
-		status: str(raw, "status"), startedAt: str(raw, "started_at")}
+		status: str(raw, "status"), startedAt: str(raw, "started_at"),
+		repositories: idList(raw, "repositories")}
 }
 
 func (d Project) Raw() map[string]any {
@@ -67,6 +70,9 @@ func (d Project) Raw() map[string]any {
 	if d.startedAt != "" {
 		raw["started_at"] = d.startedAt
 	}
+	if len(d.repositories) > 0 {
+		raw["repositories"] = d.repositories
+	}
 	return raw
 }
 
@@ -75,21 +81,23 @@ func (d Project) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
 // --- Session ---
 
 type Session struct {
-	id, agentID, projectID, startedAt, endedAt, summary, cwd string
+	id, agentID, projectID, repositoryID, startedAt, endedAt, summary, cwd string
 }
 
-func (d Session) ID() string        { return d.id }
-func (d Session) Type() string      { return "Session" }
-func (d Session) AgentID() string   { return d.agentID }
-func (d Session) ProjectID() string { return d.projectID }
-func (d Session) StartedAt() string { return d.startedAt }
-func (d Session) EndedAt() string   { return d.endedAt }
-func (d Session) Summary() string   { return d.summary }
-func (d Session) CWD() string       { return d.cwd }
+func (d Session) ID() string           { return d.id }
+func (d Session) Type() string         { return "Session" }
+func (d Session) AgentID() string      { return d.agentID }
+func (d Session) ProjectID() string    { return d.projectID }
+func (d Session) RepositoryID() string { return d.repositoryID }
+func (d Session) StartedAt() string    { return d.startedAt }
+func (d Session) EndedAt() string      { return d.endedAt }
+func (d Session) Summary() string      { return d.summary }
+func (d Session) CWD() string          { return d.cwd }
 
 func parseSession(raw map[string]any) Session {
 	return Session{id: str(raw, "@id"), agentID: str(raw, "agent"), projectID: str(raw, "project"),
-		startedAt: str(raw, "started_at"), endedAt: str(raw, "ended_at"),
+		repositoryID: str(raw, "repository"),
+		startedAt:    str(raw, "started_at"), endedAt: str(raw, "ended_at"),
 		summary: str(raw, "summary"), cwd: str(raw, "cwd")}
 }
 
@@ -97,6 +105,9 @@ func (d Session) Raw() map[string]any {
 	raw := map[string]any{"@type": "Session", "@id": d.id, "agent": d.agentID}
 	if d.projectID != "" {
 		raw["project"] = d.projectID
+	}
+	if d.repositoryID != "" {
+		raw["repository"] = d.repositoryID
 	}
 	if d.startedAt != "" {
 		raw["started_at"] = d.startedAt
@@ -225,17 +236,19 @@ func (d Knowledge) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) 
 // --- Artifact ---
 
 type Artifact struct {
-	id, path, kind, at string
+	id, path, kind, at, repositoryID string
 }
 
-func (d Artifact) ID() string   { return d.id }
-func (d Artifact) Type() string { return "Artifact" }
-func (d Artifact) Path() string { return d.path }
-func (d Artifact) Kind() string { return d.kind }
-func (d Artifact) At() string   { return d.at }
+func (d Artifact) ID() string           { return d.id }
+func (d Artifact) Type() string         { return "Artifact" }
+func (d Artifact) Path() string         { return d.path }
+func (d Artifact) Kind() string         { return d.kind }
+func (d Artifact) At() string           { return d.at }
+func (d Artifact) RepositoryID() string { return d.repositoryID }
 
 func parseArtifact(raw map[string]any) Artifact {
-	return Artifact{id: str(raw, "@id"), path: str(raw, "path"), kind: str(raw, "kind"), at: str(raw, "at")}
+	return Artifact{id: str(raw, "@id"), path: str(raw, "path"), kind: str(raw, "kind"),
+		at: str(raw, "at"), repositoryID: str(raw, "repository")}
 }
 
 func (d Artifact) Raw() map[string]any {
@@ -246,10 +259,43 @@ func (d Artifact) Raw() map[string]any {
 	if d.at != "" {
 		raw["at"] = d.at
 	}
+	if d.repositoryID != "" {
+		raw["repository"] = d.repositoryID
+	}
 	return raw
 }
 
 func (d Artifact) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
+
+// --- Repository ---
+
+type Repository struct {
+	id, name, remote, path string
+}
+
+func (d Repository) ID() string     { return d.id }
+func (d Repository) Type() string   { return "Repository" }
+func (d Repository) Name() string   { return d.name }
+func (d Repository) Remote() string { return d.remote }
+func (d Repository) Path() string   { return d.path }
+
+func parseRepository(raw map[string]any) Repository {
+	return Repository{id: str(raw, "@id"), name: str(raw, "name"),
+		remote: str(raw, "remote"), path: str(raw, "path")}
+}
+
+func (d Repository) Raw() map[string]any {
+	raw := map[string]any{"@type": "Repository", "@id": d.id, "name": d.name}
+	if d.remote != "" {
+		raw["remote"] = d.remote
+	}
+	if d.path != "" {
+		raw["path"] = d.path
+	}
+	return raw
+}
+
+func (d Repository) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
 
 // activitiesAfter keeps activities whose At() is missing or >= cutoff
 // (RFC 3339 strings compare lexically). No production path calls it: the

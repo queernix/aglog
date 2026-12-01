@@ -27,6 +27,9 @@ func sessionStart(args []string) error {
 	project := fs.String("project", "", "project name (required)")
 	projectDesc := fs.String("project-desc", "", "project description (applied only at creation)")
 	summary := fs.String("summary", "", "what this session will do")
+	repo := fs.String("repo", "", "repository slug — ensures a Repository node and links Session.repository")
+	repoRemote := fs.String("repo-remote", "", "repository clone URL (sets/updates Repository.remote)")
+	repoPath := fs.String("repo-path", "", "repository local path (sets/updates Repository.path)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -43,6 +46,15 @@ func sessionStart(args []string) error {
 	if err != nil {
 		return err
 	}
+	// --repo: ensure the Repository node and attach the session to it
+	// (Task 18e). Empty --repo-remote/--repo-path leave stored values alone.
+	var repoID string
+	if *repo != "" {
+		repoID, err = EnsureRepository(c, *repo, *repoRemote, *repoPath)
+		if err != nil {
+			return err
+		}
+	}
 
 	doc := map[string]any{
 		"@type":      "Session",
@@ -53,6 +65,9 @@ func sessionStart(args []string) error {
 	}
 	if *summary != "" {
 		doc["summary"] = *summary
+	}
+	if repoID != "" {
+		doc["repository"] = repoID
 	}
 	ids, err := c.Post([]map[string]any{doc}, *agent, "session start: "+*project, false)
 	if err != nil {

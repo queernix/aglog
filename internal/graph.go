@@ -27,7 +27,7 @@ type GraphJSON struct {
 // BuildGraph flattens the typed documents into node-link JSON.
 // Edge direction = triple direction: (subject, predicate, object) → source→target.
 func BuildGraph(agents []Agent, projects []Project, sessions []Session, activities []Activity,
-	knowledge []Knowledge, concepts []Concept, artifacts []Artifact) GraphJSON {
+	knowledge []Knowledge, concepts []Concept, artifacts []Artifact, repositories []Repository) GraphJSON {
 	g := GraphJSON{Nodes: []Node{}, Links: []Link{}}
 	add := func(doc Document, label string) {
 		g.Nodes = append(g.Nodes, Node{ID: doc.ID(), Type: doc.Type(), Label: label})
@@ -57,6 +57,9 @@ func BuildGraph(agents []Agent, projects []Project, sessions []Session, activiti
 	for _, art := range artifacts {
 		add(art, truncate(art.Path(), 44))
 	}
+	for _, r := range repositories {
+		add(r, r.Name()) // 8th node kind (Task 18e): label = canonical name
+	}
 
 	link := func(subject, pred, object string) {
 		if subject != "" && object != "" {
@@ -66,6 +69,7 @@ func BuildGraph(agents []Agent, projects []Project, sessions []Session, activiti
 	for _, s := range sessions {
 		link(s.ID(), "agent", s.AgentID())
 		link(s.ID(), "project", s.ProjectID())
+		link(s.ID(), "repository", s.RepositoryID())
 	}
 	for _, a := range activities {
 		link(a.ID(), "session", a.SessionID())
@@ -86,6 +90,16 @@ func BuildGraph(agents []Agent, projects []Project, sessions []Session, activiti
 			link(k.ID(), "about", t)
 		}
 		link(k.ID(), "supersedes", k.Supersedes())
+	}
+	// Exactly three Repository link predicates (Task 18e):
+	// Project.repositories, Session.repository, Artifact.repository.
+	for _, p := range projects {
+		for _, t := range p.Repositories() {
+			link(p.ID(), "repositories", t)
+		}
+	}
+	for _, a := range artifacts {
+		link(a.ID(), "repository", a.RepositoryID())
 	}
 	return g
 }
@@ -119,6 +133,7 @@ func FetchGraph(c *Client, opts GraphOptions) (GraphJSON, error) {
 	var knowledge []Knowledge
 	var concepts []Concept
 	var artifacts []Artifact
+	var repositories []Repository
 	for _, d := range docs {
 		switch typeOf(d) {
 		case "Agent":
@@ -135,9 +150,11 @@ func FetchGraph(c *Client, opts GraphOptions) (GraphJSON, error) {
 			concepts = append(concepts, parseConcept(d))
 		case "Artifact":
 			artifacts = append(artifacts, parseArtifact(d))
+		case "Repository":
+			repositories = append(repositories, parseRepository(d))
 		}
 	}
-	return BuildGraph(agents, projects, sessions, activities, knowledge, concepts, artifacts), nil
+	return BuildGraph(agents, projects, sessions, activities, knowledge, concepts, artifacts, repositories), nil
 }
 
 // graphWoqlQuery builds the FetchGraph pattern query. Filter semantics are
@@ -172,6 +189,7 @@ func graphWoqlQuery(opts GraphOptions, cutoff string) map[string]any {
 		woqlDocBranch("Knowledge", knConds...),
 		woqlDocBranch("Concept"),
 		woqlDocBranch("Artifact"),
+		woqlDocBranch("Repository"), // 8th branch (Task 18e)
 	)
 }
 
