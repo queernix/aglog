@@ -249,6 +249,48 @@ func TestContextDocsFallbackOnSearchError(t *testing.T) {
 	}
 }
 
+// TestContextDocsFallbackOnEmptySearch pins the index-lag case: /api/search
+// answers HTTP 200 with an EMPTY hits array (the just-committed document is
+// not in the vector index yet — catch-up in progress). contextDocs must
+// treat that as "search has nothing usable" and fall back to the full
+// Knowledge/Activity term path, exactly like a search error.
+func TestContextDocsFallbackOnEmptySearch(t *testing.T) {
+	stub := newContextStub()
+	stub.searchHits = `[]` // HTTP 200, zero hits: index lag, not an error
+	stub.lists = map[string][]byte{
+		"Knowledge": []byte(`[{"@type":"Knowledge","@id":"Knowledge/k1","statement":"lag term lesson","at":"2026-11-30T10:00:00Z","about":[]}]`),
+		"Activity":  []byte(`[{"@type":"Activity","@id":"Activity/a1","kind":"fix","summary":"lag term act","at":"2026-11-30T09:00:00Z"}]`),
+		"Concept":   []byte(`[{"@type":"Concept","@id":"Concept/c1","label":"term"}]`),
+	}
+	ts := stub.server(t)
+	defer ts.Close()
+
+	knowledge, activities, concepts, err := contextDocs(searchStubClient(ts), "term", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stub.searchCalls != 1 {
+		t.Fatalf("search must be attempted before falling back: %d calls", stub.searchCalls)
+	}
+	if stub.listCalls["Knowledge"] != 1 || stub.listCalls["Activity"] != 1 {
+		t.Fatalf("empty search must fall back to Knowledge/Activity lists: %v", stub.listCalls)
+	}
+	if len(knowledge) != 1 || knowledge[0].Statement() != "lag term lesson" {
+		t.Fatalf("knowledge from fallback lists after empty search: %+v", knowledge)
+	}
+	if len(activities) != 1 || activities[0].Summary() != "lag term act" {
+		t.Fatalf("activities from fallback lists after empty search: %+v", activities)
+	}
+	if len(concepts) != 1 {
+		t.Fatalf("concepts: %+v", concepts)
+	}
+	out := ContextReport(knowledge, activities, concepts, []string{"term"}, 3)
+	if !strings.Contains(out, "## Knowledge\n- [Knowledge/k1] lag term lesson") ||
+		!strings.Contains(out, "## Activities\n- [Activity/a1] fix: lag term act") {
+		t.Fatalf("fallback report after empty search missing hits:\n%s", out)
+	}
+}
+
 // TestContextSearchFallbackLive covers the stack where search is NOT
 // available (no vectorizer schema / embedding endpoint): /api/search errors
 // and `aglog context` must behave exactly as before. On a vector-enabled

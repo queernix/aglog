@@ -117,17 +117,21 @@ func CmdContext(args []string) error {
 
 // contextDocs gathers ContextReport's inputs: every Concept (labels render
 // alongside knowledge) plus the Knowledge/Activity candidates for the query.
-// Candidates come from /api/search (hybrid) when it is available; any search
-// error falls back to the full List — the pre-search behavior, unchanged.
-// The rendered report shape is identical on both paths: ContextReport still
-// scores and ranks the candidates client-side.
+// Candidates come from /api/search (hybrid) when it is available; a search
+// error OR an empty search result falls back to the full List — the
+// pre-search behavior, unchanged. Vector indexing is asynchronous, so a
+// freshly committed document can answer HTTP 200 with zero hits while the
+// index catches up; the term path is always correct, so empty means
+// "fall back", never "render nothing". With at least one search hit the
+// search path stands. The rendered report shape is identical on both
+// paths: ContextReport still scores and ranks the candidates client-side.
 func contextDocs(c *Client, q string, limit int) ([]Knowledge, []Activity, []Concept, error) {
 	concepts, err := c.Concepts()
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	knowledge, activities, serr := searchDocs(c, q, limit)
-	if serr == nil {
+	if serr == nil && (len(knowledge) > 0 || len(activities) > 0) {
 		return knowledge, activities, concepts, nil
 	}
 	if knowledge, err = c.KnowledgeDocs(); err != nil {
