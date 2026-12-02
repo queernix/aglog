@@ -1,0 +1,168 @@
+# Commit cadence & history compaction
+
+> **DRAFT — verify against the landed implementation when Tasks 18h/18i
+> land.** Task 18h (write batching) and Task 18i (history compaction by
+> replay) are approved but in flight at the time of writing; Task 18j
+> (concurrent-replace safety) is sequenced between them (after 18h, before
+> 18i). Sections 2 and 3 are written against the approved task texts, not
+> against landed code — each carries a verify-at-land note. Section 1 is
+> measured, probed fact (terminusdb skill, 2026-12-01) and is stable.
+
+Companion runbook: [`operations.md`](operations.md) (§2 snapshots + restore,
+§4 leaked-DB sweep, §6 migration discipline).
+
+## 1. Why cadence matters: disk growth is commit growth (measured)
+
+TerminusDB 12.1 storage model, probed live on 2026-12-01:
+
+- **Every commit creates an immutable delta layer.** The auto-optimize
+  rollup plugin (enabled by default, probabilistic after commits, log₃
+  strategy) merges layers for reads — but rollup is a READ-performance
+  optimization, NOT disk reclamation: rollup layers are stored on disk
+  alongside the layers they cover; every layer is kept, because each one
+  backs a historic view. There is no background reclamation of history.
+- **Deduplication is native** (content-addressed storage — five
+  near-identical commits added exactly one new storage unit in a live
+  probe), and **deleted databases reclaim their storage fully**
+  (create+commit+delete restored the unit count exactly — test-suite DB
+  churn does not leak).
+- **The levers that actually reclaim disk:** `squash` — collapses commits and
+  DISCARDS intermediate history; **forbidden by policy here** (commit pins
+  and audit history are the point of this graph, and native squash is
+  whole-branch only — no selective squash exists). A fresh **export→import
+  cycle** is the honest reclaim: a 454 MB-on-disk DB exported to a 29 MB
+  bundle (~96% reduction; data intact; TerminusDB-level time-travel resets).
+- **Write pattern is the growth multiplier.** Many small commits accumulate
+  layers fastest. Measured on the live DB (2026-12-01): **53% of all commits
+  were ensure-family noise** — 167 of 316 (62 ensure concept, 37 ensure
+  artifact, 33 attach artifact, 31 pin artifact, 3 ensure project, 1 ensure
+  repository). A writer that does one POST per document (ensure-style
+  get-or-create helpers) multiplies commits ~5–8× per logical event.
+
+Anatomy of the live DB at that measurement: 673 MB total on disk — 667 MB
+`db/` (~4.1k content-addressed storage units, i.e. delta layers + rollups)
+against 6.6 MB `vectorlink/`. The disk mass is commit layers, not data and
+not the vector index; the data itself exports to a 29 MB bundle.
+
+Audit the commit log before assuming data growth (command shape TESTED
+2026-12-02):
+
+```bash
+curl -su admin:root http://127.0.0.1:6363/api/log/admin/agentlog \
+  | grep -o '"message":"[^"]*"' | cut -d'"' -f4 | awk '{print $1}' | sort | uniq -c | sort -rn
+```
+
+Logical messages start with the event (`investigate:`, `implement:`, `know:`,
+`session`); noise starts with `ensure`, `attach`, `pin`. On the pre-batching
+live log the ensure family was the majority (counts above).
+
+## 2. Write batching — one commit per logical event
+
+> **DRAFT — verify against the landed implementation when Task 18h lands.**
+> Written against the approved task text; 18h's commit-cadence tests will pin
+> the exact behavior (one commit per invocation, the logical message, batch
+> race recovery).
+
+Semantics per Task 18h:
+
+- **One TerminusDB commit per logical event** — a `log` invocation, a `know`,
+  a `session start` each produce exactly one commit. The wire contract is
+  UNCHANGED: payload shapes identical; fixtures stay byte-identical. The
+  drift guard is the tripwire — if any fixture differs, STOP and investigate
+  rather than regenerate: a diff means a payload shape changed, which this
+  change must not do.
+- **Mechanism.** A write-batch collector above the existing `Ensure*`
+  helpers (which remain for paths that genuinely need one): documents are
+  collected after the same GET pre-flight, then `Flush` issues ONE array
+  POST — referenced docs ordered before referencing docs (the document API
+  resolves referential integrity in array order within a single commit) —
+  carrying the logical event's message.
+- **Batch race recovery.** An array POST is all-or-nothing on id collision
+  (rc3: HTTP 400 `api:DocumentIdAlreadyExists`): re-read ALL batch ids, keep
+  the winner for any that now exist (idempotent ensure semantics — the
+  winner IS the correct document), retry with only the missing ones. This
+  generalizes the single-doc create-race recovery to the batch case.
+- **Command paths.** `log`: concepts (+ artifacts + repository when
+  `--commit`/`--repo`/`--artifacts` given) + the Activity doc → one commit,
+  message `<kind>: <summary>`. `know`: concepts + the Knowledge doc → one
+  commit. `session start`: actor + project + repository + the Session doc →
+  one commit; `session end` stays one Replace. `link` is already one WOQL
+  transaction — unchanged. Rare Replace paths (pin/attach on PRE-EXISTING
+  artifacts) stay separate commits — residual, documented; the common
+  forward path (artifact created WITH commit/repository inline) needs no
+  Replaces at all. The MCP tools call the same internal functions and
+  inherit batching for free.
+- **What the commit log SHOULD look like:** logical messages only — zero
+  ensure-family noise. Live spot-check after `make install`: one dogfood
+  `aglog log` → `/api/log` grows by exactly one commit, carrying the logical
+  message.
+- **Pinned by tests.** Commit-cadence tests assert via `/api/log` the commit
+  count per invocation — one `aglog log` with 3 NEW mentions + 1 new
+  artifact + `--commit` + `--repo` → exactly 1 commit (pre-batching: ~8) —
+  plus the single commit's logical message, and the batch race recovery (a
+  concurrent create seeded between pre-flight and flush still succeeds with
+  correct ids, no duplicate docs).
+
+## 3. History compaction by replay
+
+> **DRAFT — verify against the landed implementation when Task 18i lands.**
+> Written against the approved task text; executes after 18h and 18j. The
+> swap is user-gated.
+
+**When warranted.** Batching slows FUTURE growth; it does not reclaim the
+existing layer mass. Compaction is the one-time reclaim of pre-batching
+history. It is user-gated; the operational trigger is disk growth dominated
+by history rather than data — measured anchor: 673 MB on-disk against a
+29 MB export bundle (an order of magnitude). Watch
+`du -sh aglog-data/terminusdb/db` and the day-over-day trend; a widening
+gap between on-disk size and export-bundle size is the compaction signal.
+Always batch first (18h) so new growth is already at the intended rate
+before paying for a compaction.
+
+**Why replay (not squash).** TerminusDB has no selective squash: native
+squash is whole-branch collapse (history lost), and commits are immutable
+layers — no DAG editing. Reshaping history into one-commit-per-logical-event
+is only possible by rebuilding it: REPLAY.
+
+**Intended commit shape after compaction.** One commit per logical event,
+plus the init commit (schema + AglogQuery + MigrationRecords — init ≡
+migrate-to-head).
+
+**Replay procedure (high level).**
+
+1. **Capture:** full instance dump of the live DB (GET all docs, all types —
+   the verification baseline) + a fresh pre-compact cold snapshot
+   (operations.md §2.2 — the post-actor baseline is stale by however much
+   the DB has grown).
+2. **Replay into a SCRATCH DB, never the live one:** `aglog init`, then for
+   each logical event in UuidV7-id order (time-ordered by construction =
+   original write order; sessions naturally precede their activities) ONE
+   batched array POST via the 18h write-batch writer — missing referenced
+   docs (concepts/artifacts/repository/project/actor) + the event doc,
+   author = the event's session actor (data-derived), message = the logical
+   message (`<kind>: <summary>`). MigrationRecords ride the init commit.
+3. **Verify — required gates before any swap:** instance dumps OLD vs NEW
+   equal (same doc set, byte-equivalent content; the only legal divergence:
+   none — query docs + migration records are emitted identically by init);
+   commit count NEW == number of logical events + init; every commit's
+   message is a logical message (zero ensure-family); graph payload + review
+   output + timeline byte-comparable against the OLD DB's outputs.
+4. **Swap (USER-GATED, parent-executed):** export scratch bundle → DROP old
+   `agentlog` → create fresh `agentlog` → import bundle → verify counts +
+   schema + `migrate list` (001/002 applied via records) → `POST /api/index`
+   + context smoke → post-compact snapshot = the new baseline. The
+   compaction itself is logged to the graph as an activity with the manifest
+   artifact — the graph keeps the true story; the DB's replayed history is
+   the compacted view.
+
+**Honest losses (disclosed on purpose).** Replayed commits carry the replay
+day's commit-layer timestamps — all DATA timestamps (`at`, `started_at`, …)
+survive. Per-document `/api/history` depth becomes 1 (each document's history
+= its replay commit). The ensure-family commit messages are gone — by
+intent.
+
+**Tooling.** The replay tool is a one-off program in the repo (e.g.
+`tools/compact.go`), not a public CLI verb; promote it only if compaction
+recurs. It is TDD-tested against fixture-DB replays (same doc set,
+event-count commits, id ordering, batch-race safety); the live-run gates are
+steps 3–4 above.
