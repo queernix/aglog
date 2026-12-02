@@ -77,6 +77,7 @@ All timestamps are RFC 3339 UTC (`2026-11-30T14:22:33Z`). Document ids are aglog
 | `GET /workstream` | `project` | — | required; missing → 400 `bad_request` |
 | `GET /workstream` | `days` | `0` = all | |
 | `GET /review` | `days` | **`7`** | same default as the CLI's `aglog review`; explicit values (including `0`) are honored as written |
+| `GET /cluster` | `k` | **`5`** | non-integer or <1 → default; >100 clamps to 100; the effective `k` is echoed in the response |
 | `POST /link` | body fields | — | `subject`, `predicate`, `object` required (missing → 400 `bad_request`); `author` optional, defaults server-side |
 
 Non-integer and negative `days` values are treated as `0`.
@@ -148,6 +149,22 @@ The deterministic curation report as structured findings (same computation as th
 ```
 `kind` ∈ {`orphan_concept`, `knowledge_without_concepts`, `activity_without_mentions`, `activity_without_outcome`, `stale_project`} (normative). `suggested_predicate`/`suggested_object` are pre-fill values for the apply dialog; `null` when the server cannot pre-fill. `severity` is currently always `info`; reserved for future triage.
 
+#### `GET /api/v1/cluster?k=N`
+Deterministic semantic clustering over the vector index — the server side of the client's "Semantic" grouping mode. For every embedded node (Activity and Knowledge — the schema classes carrying an embedding), the server queries the index for the node's k nearest neighbors in the same embedding space the search machinery uses, builds an undirected kNN graph, and clusters are its connected components.
+```json
+{
+  "assignments": { "Activity/0198…": "C1", "Concept/sacct": "C7" },
+  "k": 5,
+  "generated_at": "2026-11-30T15:00:00Z",
+  "counts": { "nodes": 14, "clusters": 10 }
+}
+```
+- **Determinism (normative):** neighbors rank by vector distance with ties broken by node id (ascending); cluster ids are `C1, C2, …` with clusters ordered by their smallest member id; `assignments` serializes sorted by node id. Identical database state produces byte-identical assignments (fixture regeneration is byte-stable).
+- `assignments` covers EVERY `/graph` node id (the universe the client groups). Embedded nodes cluster semantically; every node without an embedding — the other six types, plus embedded docs not yet in the index — forms its own singleton cluster.
+- `k` (neighbor count) defaults to **5**, echoes its effective value (non-integer or <1 → default; >100 clamps to 100), and bounds the neighbors each node contributes to the graph.
+- `counts.nodes` = number of assignments; `counts.clusters` = distinct cluster ids.
+- Read-only like every GET. Vector indexing is asynchronous: a recently committed document may cluster singly until the index catches up. On a stack where the vector index is unavailable the endpoint answers 500 `server_error` — clients surface that and disable the mode.
+
 #### `POST /api/v1/link`
 Apply one edge. This is the **only write endpoint**.
 Request:
@@ -176,6 +193,7 @@ The server's test suite MUST emit golden responses for every endpoint into `spec
 | `timeline.json` | structured workstream data | `GET /timeline` |
 | `workstream.md` | canonical markdown export (the one non-JSON golden; compared byte-wise) | `GET /workstream` |
 | `review.json` | findings object with `window_days: 7` | `GET /review` |
+| `cluster.json` | semantic clustering over the fixture corpus (stubbed vector hits, `k: 2` pinning the deterministic tie-break) | `GET /cluster?k=2` |
 | `link.json` | `{ "result": "linked" }` | `POST /link` |
 | `error-not-found.json` | 404 `not_found` envelope | errors |
 | `error-bad-request.json` | 400 `bad_request` envelope | errors |
@@ -198,7 +216,7 @@ Each FR is an acceptance-testable behavior. "Selection" below means the primary 
 ### Graph view
 - **FR-4 Layout & rendering.** Nodes render as labeled circles/points colored by `node.type` (one color per type, consistent app-wide and across views). Edges render as lines; edge color MAY vary by `rel`. Layout: force-directed, stabilizing to a readable static arrangement, computed client-side (server sends no coordinates).
 - **FR-5 Interactions.** Pan, zoom (centered on pointer), node drag (repositioning persists only for the session), hover highlight (node + incident edges), click to select (drives FR-2).
-- **FR-6 Filters.** A time-window control (All / 7 / 30 / 90 days — matching API `days`) and per-type toggles (show/hide each of the 8 node types). Filters re-query the API.
+- **FR-6 Filters.** A time-window control (All / 7 / 30 / 90 days — matching API `days`) re-queries the API; per-type toggles (show/hide each of the 8 node types) filter client-side over the fetched payload (the Desktop API exposes no type parameter — only `days` and `project` exist, so client-side filtering is the only implementable reading).
 - **FR-7 Graph search.** Search matches node label/id (case-insensitive substring); matches stay highlighted, non-matches dim. Search scope is the current filtered graph; it does not re-query.
 
 ### Timeline view
@@ -346,6 +364,7 @@ Both MUST consume `spec/fixtures/v1` in client tests and pass the same behaviora
 - 2026-12-01 (1.0 draft, pre-release): `/api/v1/link` (and CLI `aglog link`) predicate whitelist widened to cover the full schema edge surface: `repositories` joins the Set predicates; `parent` and `repository` join the single-valued predicates (dogfood-discovered curation gap — post-hoc parent/repository edges were uncuratable). `error-predicate-not-allowed` fixture regenerated with the widened allowed-list message in the same commit; additive, no shape change.
 - 2026-12-01 (1.0 draft, pre-release): **pre-client-phase catch-up amendment** (Task 18f's wire-visible changes had skipped the §8 process; user-approved after independent review): review `kind` enumeration gains `activity_without_outcome` (5 kinds); document field enumeration gains `model`, `provider`, `parent`, `outcome`, `commit`; `parent` joins the graph `link.rel` set (13 rels — Session→Session delegation topology renders in the graph view; user-approved); days-window dangling-reference tolerance clause (clients MUST tolerate out-of-window `discovered_in` targets and links with absent endpoints); 1 MiB body cap stated; FR-18 gains GUI-PATH fallback probing; new FR-21 (research telemetry inspectable + raw-JSON exportable in the inspector, deliberately absent from default views — user decision); four stale "7 node types" spots corrected to 8 (§1, FR-6, §5, §6.2). Fixture corpus grows one outcome-less activity (exercising the 5th review kind) and a parent session edge (exercising the 13th rel); fixtures regenerated in the same commit.
 - 2026-12-01 (1.0 draft, pre-release): **actor model** (Task 18g, user addition — lab-notebook generalization; nothing published, so wire changes are clean breaks): `node.type` `Agent` → `Actor`; `link.rel` `agent` → `actor` and new `actors` (14 rels); document field enumeration `agent` → `actor` + gains `actors`, `actor_type`; §3.2 gains the deviation-edge rule (activity→actor links render only on deviation from the session primary; `/link` whitelist `agent` → `actor`, `actors` joins the Sets); FR-8 timeline column `agent` → `actor`. Schema: `Actor` class with required `actor_type` (human|agent|automation), `Session.actor` (required), `Activity.actors` Set<Actor> — delivered by the `aglog migrate` framework (native `/api/migration`, migrations 001–002). Fixture corpus gains a human `Actor` and one deviating activity carrying `outcome` (findings unchanged; counts regenerate); `graph.json`, `timeline.json`, `workstream.md`, `review.json` and `error-predicate-not-allowed.json` regenerated in the same commit.
+- 2026-12-02 (1.0 draft, pre-release): §3.2 — new read endpoint `GET /api/v1/cluster?k=N` (plan M2.5b, user-approved): server-side semantic clustering over the vector index (kNN graph → connected components) powering the client's "Semantic" grouping mode. Determinism is normative: neighbors rank by distance then node id, clusters order by smallest member id, `assignments` serializes sorted by node id, and the server requests the full candidate set so selection never depends on the search API's own tie ordering. `assignments` covers every `/graph` node; non-embedded nodes cluster singly. `k` defaults to 5, clamps at 100, and echoes its effective value. §3.3 fixture inventory gains `cluster.json` (k=2 over the fixture corpus with stubbed vector hits, per the no-network rule; committed fixtures otherwise byte-unchanged). FR-6 wording corrected: per-type toggles filter client-side over the fetched payload — the API exposes only `days`/`project` (queued pre-client-phase fix; no behavior change). Additive; no `/api/v2` bump required.
 
 ## 9. References
 

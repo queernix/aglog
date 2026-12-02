@@ -387,9 +387,150 @@ func TestServeLinkBodyLimit(t *testing.T) {
 // fixtureFiles is the §3.3 fixture inventory, in inventory-table order.
 var fixtureFiles = []string{
 	"meta.json", "graph.json", "graph-empty.json", "doc.json", "projects.json",
-	"timeline.json", "workstream.md", "review.json", "link.json",
+	"timeline.json", "workstream.md", "review.json", "cluster.json", "link.json",
 	"error-not-found.json", "error-bad-request.json", "error-unauthorized.json",
 	"error-predicate-not-allowed.json",
+}
+
+// fixtureCorpusDocs is the §3.3 conformance corpus: the in-memory document
+// set every fixture (and the cluster unit tests) render from — fixed data,
+// no database, no network.
+type fixtureCorpusDocs struct {
+	actors       []Actor
+	projects     []Project
+	sessions     []Session
+	activities   []Activity
+	knowledge    []Knowledge
+	concepts     []Concept
+	artifacts    []Artifact
+	repositories []Repository
+}
+
+// fixtureCorpus builds the conformance corpus (verbatim the set the
+// committed fixtures were generated from; see the per-document comments for
+// the spec amendment each row exercises).
+func fixtureCorpus() fixtureCorpusDocs {
+	return fixtureCorpusDocs{
+		projects: []Project{parseProject(map[string]any{"@id": "Project/xdmod", "name": "xdmod",
+			"description": "portal", "repositories": []any{"Repository/aglog"}})},
+		sessions: []Session{parseSession(map[string]any{"@id": "Session/s1", "actor": "Actor/hermes",
+			"project": "Project/xdmod", "started_at": "2026-11-29T09:00:00Z", "summary": "debugging",
+			"repository": "Repository/aglog"}),
+			// s2 exercises the 13th link.rel (spec §3.2 amendment): the
+			// Session→Session delegation edge — s2 was parented by s1.
+			parseSession(map[string]any{"@id": "Session/s2", "actor": "Actor/hermes",
+				"project": "Project/xdmod", "started_at": "2026-11-29T12:00:00Z",
+				"summary": "serve tour subagent", "parent": "Session/s1"})},
+		activities: []Activity{
+			// Task 18g: every activity carries its actors set explicitly
+			// (actors = the session's primary actor by default).
+			parseActivity(map[string]any{"@id": "Activity/a1", "kind": "fix",
+				"summary": "fixed parser regex", "at": "2026-11-29T10:00:00Z", "session": "Session/s1",
+				"mentions": []any{"Concept/sacct"}, "produced": []any{}, "actors": []any{"Actor/hermes"},
+				"outcome": "ok"}),
+			// a2 exercises the produced/part_of/related_to edge family.
+			parseActivity(map[string]any{"@id": "Activity/a2", "kind": "implement",
+				"summary": "built csv export of usage", "at": "2026-11-29T11:00:00Z", "session": "Session/s1",
+				"part_of": "Activity/a1", "mentions": []any{},
+				"produced": []any{"Artifact/report-csv"}, "related_to": []any{"Activity/a1"},
+				"actors": []any{"Actor/hermes"}, "outcome": "ok"}),
+			// a3 is the outcome-less demo row (spec §8 amendment): clearly
+			// labeled residue, NO outcome — the corpus must exercise the 5th
+			// review kind, activity_without_outcome. It carries a mention so
+			// it stays clean on the other activity checks.
+			parseActivity(map[string]any{"@id": "Activity/a3", "kind": "verify",
+				"summary": "acceptance smoke: booted the serve tour (residue — no outcome recorded)",
+				"at":      "2026-11-29T12:30:00Z", "session": "Session/s2",
+				"mentions": []any{"Concept/sacct"}, "produced": []any{}, "related_to": []any{},
+				"actors": []any{"Actor/hermes"}}),
+			// a4 exercises the actor model (Task 18g): a DEVIATING activity —
+			// its actor is the human jamie, not the session primary hermes, so
+			// the graph payload carries the deviation edge (Activity--actors-->
+			// Actor/jamie). It carries an outcome AND a mention so review.json
+			// regenerates with unchanged findings (the 18f data-complete-corpus
+			// rule).
+			parseActivity(map[string]any{"@id": "Activity/a4", "kind": "decide",
+				"summary": "pair review of csv export with jamie (human co-author)",
+				"at":      "2026-11-29T13:00:00Z", "session": "Session/s1",
+				"mentions": []any{"Concept/sacct"}, "produced": []any{},
+				"actors": []any{"Actor/jamie"}, "outcome": "ok"}),
+		},
+		knowledge: []Knowledge{
+			parseKnowledge(map[string]any{"@id": "Knowledge/k1",
+				"statement": "ElapsedRaw is seconds", "at": "2026-11-29T10:05:00Z",
+				"discovered_in": "Activity/a1", "about": []any{}}),
+			// k2 exercises the about/supersedes edge family.
+			parseKnowledge(map[string]any{"@id": "Knowledge/k2",
+				"statement": "sacct Elapsed counts wall-clock seconds", "at": "2026-11-29T11:30:00Z",
+				"discovered_in": "Activity/a2", "about": []any{"Concept/sacct"},
+				"supersedes": "Knowledge/k1"}),
+		},
+		concepts: []Concept{parseConcept(map[string]any{"@id": "Concept/sacct", "label": "sacct"})},
+		// Task 18g: the corpus carries a human Actor alongside the AI primary —
+		// actor_type exercises the type vocabulary and the deviation edge.
+		actors: []Actor{
+			parseActor(map[string]any{"@id": "Actor/hermes", "name": "hermes", "actor_type": "agent"}),
+			parseActor(map[string]any{"@id": "Actor/jamie", "name": "jamie", "actor_type": "human"}),
+		},
+		// The Artifact completes the §3.2 node-type set.
+		artifacts: []Artifact{parseArtifact(map[string]any{"@id": "Artifact/report-csv",
+			"path": "report.csv", "kind": "report", "at": "2026-11-29T11:15:00Z",
+			"repository": "Repository/aglog"})},
+		// Task 18e: the Repository node completes the 8-kind node-type set; the
+		// seed corpus carries all three new edge kinds (project.repositories,
+		// session.repository, artifact.repository).
+		repositories: []Repository{parseRepository(map[string]any{"@id": "Repository/aglog",
+			"name": "aglog", "remote": "https://example.com/aglog.git"})},
+	}
+}
+
+// fixtureCorpusGraph renders the corpus through BuildGraph — the same node
+// universe graph.json commits, which the cluster tests reuse as their
+// assignment universe.
+func fixtureCorpusGraph(t *testing.T) GraphJSON {
+	t.Helper()
+	corpus := fixtureCorpus()
+	return BuildGraph(corpus.actors, corpus.projects, corpus.sessions, corpus.activities,
+		corpus.knowledge, corpus.concepts, corpus.artifacts, corpus.repositories)
+}
+
+// clusterFixtureVectorHits stubs the vector-index seam for cluster.json
+// (§3.3: fixtures are in-memory, no network). Each entry mirrors what
+// /api/search vector mode returns for that document's own embedded text —
+// the document itself first at distance ~0 — with distances shaped by the
+// corpus's two clearly-distinct subject groups: {a2,a3,a4} (the csv-export
+// workstream; a3's acceptance smoke covered that work) and {a1,k1,k2} (the
+// sacct parser / elapsed-semantics family). a3's list carries a deliberate
+// boundary tie (a4 and k2 both at 0.60) so the fixture pins the stable
+// id-order tie-break; the input order is scrambled to prove selection is
+// order-independent.
+func clusterFixtureVectorHits() map[string][]clusterNeighbor {
+	return map[string][]clusterNeighbor{
+		"Activity/a1": {
+			{"Activity/a3", 0.90}, {"Knowledge/k2", 0.66}, {"Activity/a1", 0.0},
+			{"Activity/a2", 0.80}, {"Knowledge/k1", 0.70}, {"Activity/a4", 0.78},
+		},
+		"Activity/a2": {
+			{"Knowledge/k2", 0.82}, {"Activity/a2", 0.0}, {"Activity/a4", 0.40},
+			{"Knowledge/k1", 0.85}, {"Activity/a3", 0.55}, {"Activity/a1", 0.80},
+		},
+		"Activity/a3": {
+			{"Knowledge/k1", 0.90}, {"Activity/a2", 0.50}, {"Knowledge/k2", 0.60},
+			{"Activity/a3", 0.0}, {"Activity/a1", 0.88}, {"Activity/a4", 0.60},
+		},
+		"Activity/a4": {
+			{"Activity/a4", 0.0}, {"Activity/a3", 0.60}, {"Knowledge/k1", 0.88},
+			{"Activity/a2", 0.40}, {"Knowledge/k2", 0.84}, {"Activity/a1", 0.78},
+		},
+		"Knowledge/k1": {
+			{"Activity/a3", 0.90}, {"Knowledge/k1", 0.0}, {"Knowledge/k2", 0.35},
+			{"Activity/a4", 0.88}, {"Activity/a1", 0.70}, {"Activity/a2", 0.85},
+		},
+		"Knowledge/k2": {
+			{"Activity/a2", 0.83}, {"Knowledge/k1", 0.35}, {"Activity/a3", 0.86},
+			{"Knowledge/k2", 0.0}, {"Activity/a1", 0.66}, {"Activity/a4", 0.84},
+		},
+	}
 }
 
 // writeFixturesTo renders the full §3.3 conformance fixture set into dir.
@@ -399,76 +540,7 @@ var fixtureFiles = []string{
 func writeFixturesTo(t *testing.T, dir string) {
 	t.Helper()
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	projects := []Project{parseProject(map[string]any{"@id": "Project/xdmod", "name": "xdmod",
-		"description": "portal", "repositories": []any{"Repository/aglog"}})}
-	sessions := []Session{parseSession(map[string]any{"@id": "Session/s1", "actor": "Actor/hermes",
-		"project": "Project/xdmod", "started_at": "2026-11-29T09:00:00Z", "summary": "debugging",
-		"repository": "Repository/aglog"}),
-		// s2 exercises the 13th link.rel (spec §3.2 amendment): the
-		// Session→Session delegation edge — s2 was parented by s1.
-		parseSession(map[string]any{"@id": "Session/s2", "actor": "Actor/hermes",
-			"project": "Project/xdmod", "started_at": "2026-11-29T12:00:00Z",
-			"summary": "serve tour subagent", "parent": "Session/s1"})}
-	activities := []Activity{
-		// Task 18g: every activity carries its actors set explicitly
-		// (actors = the session's primary actor by default).
-		parseActivity(map[string]any{"@id": "Activity/a1", "kind": "fix",
-			"summary": "fixed parser regex", "at": "2026-11-29T10:00:00Z", "session": "Session/s1",
-			"mentions": []any{"Concept/sacct"}, "produced": []any{}, "actors": []any{"Actor/hermes"},
-			"outcome": "ok"}),
-		// a2 exercises the produced/part_of/related_to edge family.
-		parseActivity(map[string]any{"@id": "Activity/a2", "kind": "implement",
-			"summary": "built csv export of usage", "at": "2026-11-29T11:00:00Z", "session": "Session/s1",
-			"part_of": "Activity/a1", "mentions": []any{},
-			"produced": []any{"Artifact/report-csv"}, "related_to": []any{"Activity/a1"},
-			"actors": []any{"Actor/hermes"}, "outcome": "ok"}),
-		// a3 is the outcome-less demo row (spec §8 amendment): clearly
-		// labeled residue, NO outcome — the corpus must exercise the 5th
-		// review kind, activity_without_outcome. It carries a mention so
-		// it stays clean on the other activity checks.
-		parseActivity(map[string]any{"@id": "Activity/a3", "kind": "verify",
-			"summary": "acceptance smoke: booted the serve tour (residue — no outcome recorded)",
-			"at":      "2026-11-29T12:30:00Z", "session": "Session/s2",
-			"mentions": []any{"Concept/sacct"}, "produced": []any{}, "related_to": []any{},
-			"actors": []any{"Actor/hermes"}}),
-		// a4 exercises the actor model (Task 18g): a DEVIATING activity —
-		// its actor is the human jamie, not the session primary hermes, so
-		// the graph payload carries the deviation edge (Activity--actors-->
-		// Actor/jamie). It carries an outcome AND a mention so review.json
-		// regenerates with unchanged findings (the 18f data-complete-corpus
-		// rule).
-		parseActivity(map[string]any{"@id": "Activity/a4", "kind": "decide",
-			"summary": "pair review of csv export with jamie (human co-author)",
-			"at":      "2026-11-29T13:00:00Z", "session": "Session/s1",
-			"mentions": []any{"Concept/sacct"}, "produced": []any{},
-			"actors": []any{"Actor/jamie"}, "outcome": "ok"}),
-	}
-	knowledge := []Knowledge{
-		parseKnowledge(map[string]any{"@id": "Knowledge/k1",
-			"statement": "ElapsedRaw is seconds", "at": "2026-11-29T10:05:00Z",
-			"discovered_in": "Activity/a1", "about": []any{}}),
-		// k2 exercises the about/supersedes edge family.
-		parseKnowledge(map[string]any{"@id": "Knowledge/k2",
-			"statement": "sacct Elapsed counts wall-clock seconds", "at": "2026-11-29T11:30:00Z",
-			"discovered_in": "Activity/a2", "about": []any{"Concept/sacct"},
-			"supersedes": "Knowledge/k1"}),
-	}
-	concepts := []Concept{parseConcept(map[string]any{"@id": "Concept/sacct", "label": "sacct"})}
-	// Task 18g: the corpus carries a human Actor alongside the AI primary —
-	// actor_type exercises the type vocabulary and the deviation edge.
-	actors := []Actor{
-		parseActor(map[string]any{"@id": "Actor/hermes", "name": "hermes", "actor_type": "agent"}),
-		parseActor(map[string]any{"@id": "Actor/jamie", "name": "jamie", "actor_type": "human"}),
-	}
-	// The Artifact completes the §3.2 node-type set (all 7).
-	artifacts := []Artifact{parseArtifact(map[string]any{"@id": "Artifact/report-csv",
-		"path": "report.csv", "kind": "report", "at": "2026-11-29T11:15:00Z",
-		"repository": "Repository/aglog"})}
-	// Task 18e: the Repository node completes the 8-kind node-type set; the
-	// seed corpus carries all three new edge kinds (project.repositories,
-	// session.repository, artifact.repository).
-	repositories := []Repository{parseRepository(map[string]any{"@id": "Repository/aglog",
-		"name": "aglog", "remote": "https://example.com/aglog.git"})}
+	corpus := fixtureCorpus()
 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -497,22 +569,39 @@ func writeFixturesTo(t *testing.T, dir string) {
 
 	// Full §3.3 inventory.
 	write("meta.json", map[string]any{"product": "aglog", "version": aglogVersion, "api": 1, "database": "admin/agentlog", "up": true})
-	write("graph.json", BuildGraph(actors, projects, sessions, activities, knowledge, concepts, artifacts, repositories))
+	g := BuildGraph(corpus.actors, corpus.projects, corpus.sessions, corpus.activities,
+		corpus.knowledge, corpus.concepts, corpus.artifacts, corpus.repositories)
+	write("graph.json", g)
 	write("graph-empty.json", BuildGraph(nil, nil, nil, nil, nil, nil, nil, nil))
 	write("doc.json", map[string]any{"@type": "Concept", "@id": "Concept/sacct", "label": "sacct"})
-	write("projects.json", buildProjectsList(projects))
-	write("timeline.json", WorkstreamData{Project: projects[0], Sessions: sessions, Activities: activities, Knowledge: knowledge})
+	write("projects.json", buildProjectsList(corpus.projects))
+	write("timeline.json", WorkstreamData{Project: corpus.projects[0], Sessions: corpus.sessions, Activities: corpus.activities, Knowledge: corpus.knowledge})
 	// workstream.md is the one non-JSON golden (byte-wise compare). The live
 	// handler's "generated <RFC3339>" stamp is wall-clock; pin it to the fixed
 	// fixture clock so regeneration is byte-identical (spec §3.3 fixed clock).
 	md := regexp.MustCompile(`generated \S+`).ReplaceAllString(
-		RenderWorkstream(projects[0], sessions, activities, knowledge),
+		RenderWorkstream(corpus.projects[0], corpus.sessions, corpus.activities, corpus.knowledge),
 		"generated "+now.Format(time.RFC3339))
 	writeRaw("workstream.md", []byte(md))
 	// The corpus carries ONE outcome-less activity (a3), so review.json
 	// exercises the 5th finding kind, activity_without_outcome (spec §8
 	// amendment); the fixed clock keeps the staleness check silent.
-	write("review.json", ReviewFromDocs(projects, sessions, activities, knowledge, concepts, now, 7))
+	write("review.json", ReviewFromDocs(corpus.projects, corpus.sessions, corpus.activities, corpus.knowledge, corpus.concepts, now, 7))
+	// cluster.json pins GET /cluster?k=2 (spec §3.2): semantic clustering
+	// over the corpus, the vector seam stubbed per §3.3's no-network rule —
+	// clusterFixtureVectorHits mirrors the /api/search vector responses for
+	// each document's own embedded text. k=2 (not the default 5) so the
+	// fixture pins a meaningful multi-cluster split plus the boundary
+	// tie-break; on 6 embedded nodes the default k would collapse the whole
+	// set into one component.
+	nodeIDs := make([]string, 0, len(g.Nodes))
+	for _, n := range g.Nodes {
+		nodeIDs = append(nodeIDs, n.ID)
+	}
+	assignments, nClusters := BuildClusterAssignments(nodeIDs, clusterFixtureVectorHits(), 2)
+	write("cluster.json", ClusterJSON{Assignments: assignments, K: 2,
+		GeneratedAt: now.Format(time.RFC3339),
+		Counts:      ClusterCounts{Nodes: len(assignments), Clusters: nClusters}})
 	write("link.json", map[string]string{"result": "linked"})
 	write("error-not-found.json", errorEnvelope("not_found", "Concept/missing not found"))
 	write("error-bad-request.json", errorEnvelope("bad_request", "id parameter required"))

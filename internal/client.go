@@ -673,6 +673,7 @@ func (c *Client) Artifacts() ([]Artifact, error) { return listAs(c, "Artifact", 
 const (
 	SearchHybrid = "hybrid"
 	SearchFTS    = "fts"
+	SearchVector = "vector"
 )
 
 // SearchHit is one ranked /api/search result: the document id (percent-

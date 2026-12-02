@@ -1,0 +1,24 @@
+{
+  "assignments": {
+    "Activity/a1": "C1",
+    "Activity/a2": "C2",
+    "Activity/a3": "C2",
+    "Activity/a4": "C2",
+    "Actor/hermes": "C3",
+    "Actor/jamie": "C4",
+    "Artifact/report-csv": "C5",
+    "Concept/sacct": "C6",
+    "Knowledge/k1": "C1",
+    "Knowledge/k2": "C1",
+    "Project/xdmod": "C7",
+    "Repository/aglog": "C8",
+    "Session/s1": "C9",
+    "Session/s2": "C10"
+  },
+  "k": 2,
+  "generated_at": "2026-11-30T12:00:00Z",
+  "counts": {
+    "nodes": 14,
+    "clusters": 10
+  }
+}
