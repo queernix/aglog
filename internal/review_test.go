@@ -199,6 +199,65 @@ func TestBuildReviewReport(t *testing.T) {
 	}
 }
 
+// TestReviewReportConceptUsageTotalOrder pins the concept_usage section's
+// TOTAL order: count DESC, then label ASC. The pre-fix renderer sorted by
+// count only, so ties fell back to the concepts slice's order — the DB
+// listing order, which legitimately differs between the live database
+// and its compacted replay (Task 18i: review output must not depend on
+// DB iteration order). The corpus's insertion order (alpha, zeta, mid)
+// deliberately CONTRADICTS the expected label order, so the assertion is
+// RED against insertion-order tie-breaking.
+func TestReviewReportConceptUsageTotalOrder(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	// Insertion order: alpha, zeta, mid. Ties: zeta and mid both 2 uses.
+	concepts := []Concept{
+		parseConcept(map[string]any{"@id": "Concept/alpha", "label": "alpha"}),
+		parseConcept(map[string]any{"@id": "Concept/zeta", "label": "zeta"}),
+		parseConcept(map[string]any{"@id": "Concept/mid", "label": "mid"}),
+	}
+	activity := func(id string, mentions ...string) Activity {
+		return parseActivity(map[string]any{"@id": id, "kind": "fix", "summary": "s",
+			"at": "2026-11-29T10:00:00Z", "session": "Session/s1",
+			"mentions": toAny(mentions), "produced": []any{}, "outcome": "ok"})
+	}
+	activities := []Activity{
+		activity("Activity/a1", "Concept/zeta", "Concept/mid"),
+		activity("Activity/a2", "Concept/zeta", "Concept/mid"),
+		activity("Activity/a3", "Concept/alpha"),
+	}
+	out := BuildReviewReport(nil, nil, activities, nil, concepts, now, 30)
+	// Extract the "## Concept usage" section lines.
+	var got []string
+	inSection := false
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "## ") {
+			inSection = strings.HasPrefix(line, "## Concept usage")
+			continue
+		}
+		if inSection && strings.HasPrefix(line, "- ") {
+			got = append(got, line)
+		}
+	}
+	want := []string{
+		"- mid (Concept/mid): 2 use(s)",
+		"- zeta (Concept/zeta): 2 use(s)",
+		"- alpha (Concept/alpha): 1 use(s)",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("concept_usage order = %v\nwant (count DESC, label ASC) %v", got, want)
+	}
+}
+
+// toAny converts a string slice to []any (the parse* helpers read raw
+// document arrays as []any).
+func toAny(ss []string) []any {
+	out := make([]any, len(ss))
+	for i, s := range ss {
+		out[i] = s
+	}
+	return out
+}
+
 // --- Live integration: reference query, AglogQuery pinning, production path ---
 
 // seedReviewDB seeds an isolated throwaway DB with the review edge cases:
