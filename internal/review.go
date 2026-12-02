@@ -68,7 +68,18 @@ func BuildReviewReport(projects []Project, sessions []Session, activities []Acti
 	for _, c := range concepts {
 		ranked = append(ranked, usage{c.Label(), c.ID(), rf.ConceptUsage[c.ID()]})
 	}
-	sort.Slice(ranked, func(i, j int) bool { return ranked[i].n > ranked[j].n })
+	// TOTAL order: count DESC, then label ASC (Task 18i tie-break). A
+	// count-only sort leaves ties to the concepts slice's order — the DB
+	// listing order — so the report would depend on DB iteration order,
+	// which legitimately differs between the live database and its
+	// compacted replay. Labels are unique per Concept (the id is the
+	// Slugify'd label), so count+label is total.
+	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].n != ranked[j].n {
+			return ranked[i].n > ranked[j].n
+		}
+		return ranked[i].label < ranked[j].label
+	})
 	for _, r := range ranked {
 		fmt.Fprintf(&b, "- %s (%s): %d use(s)\n", r.label, r.id, r.n)
 	}
