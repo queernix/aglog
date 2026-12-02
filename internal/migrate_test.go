@@ -781,7 +781,7 @@ func TestResolveActivityActors(t *testing.T) {
 	}
 
 	// No specs: resolves to [session.actor] at write time.
-	ids, err := resolveActivityActors(c, nil, "Session/s1")
+	ids, err := resolveActivityActors(c, nil, "Session/s1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -790,19 +790,19 @@ func TestResolveActivityActors(t *testing.T) {
 	}
 
 	// Bare name resolves only a pre-existing actor.
-	ids, err = resolveActivityActors(c, []string{"hermes"}, "Session/s1")
+	ids, err = resolveActivityActors(c, []string{"hermes"}, "Session/s1", nil)
 	if err != nil || len(ids) != 1 || ids[0] != "Actor/hermes" {
 		t.Fatalf("bare existing actor: %v %v", ids, err)
 	}
 
 	// Bare UNKNOWN name is a usage error — a new actor requires the type.
-	_, err = resolveActivityActors(c, []string{"jamie"}, "Session/s1")
+	_, err = resolveActivityActors(c, []string{"jamie"}, "Session/s1", nil)
 	if err == nil || !strings.Contains(err.Error(), "jamie") || !strings.Contains(err.Error(), ":") {
 		t.Fatalf("bare unknown actor must be a usage error naming the type segment, got: %v", err)
 	}
 
 	// name:type creates a new actor with explicit provenance.
-	ids, err = resolveActivityActors(c, []string{"jamie:human"}, "Session/s1")
+	ids, err = resolveActivityActors(c, []string{"jamie:human"}, "Session/s1", nil)
 	if err != nil || len(ids) != 1 || ids[0] != "Actor/jamie" {
 		t.Fatalf("name:type creation: %v %v", ids, err)
 	}
@@ -812,14 +812,14 @@ func TestResolveActivityActors(t *testing.T) {
 	}
 
 	// Repeatable: a pair-work set resolves in order.
-	ids, err = resolveActivityActors(c, []string{"hermes", "jamie:human"}, "Session/s1")
+	ids, err = resolveActivityActors(c, []string{"hermes", "jamie:human"}, "Session/s1", nil)
 	if err != nil || len(ids) != 2 || ids[0] != "Actor/hermes" || ids[1] != "Actor/jamie" {
 		t.Fatalf("repeatable specs: %v %v", ids, err)
 	}
 
 	// Invalid type values are refused before any write.
 	for _, bad := range []string{"x:robot", "jamie:"} {
-		if _, err := resolveActivityActors(c, []string{bad}, "Session/s1"); err == nil ||
+		if _, err := resolveActivityActors(c, []string{bad}, "Session/s1", nil); err == nil ||
 			!strings.Contains(err.Error(), "actor_type") {
 			t.Fatalf("invalid actor spec %q must fail before any write: %v", bad, err)
 		}

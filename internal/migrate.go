@@ -328,8 +328,11 @@ func parseActorSpec(spec string) (actorSpec, error) {
 //     a NEW actor without a type is a usage error, never a wrong default.
 //
 // An existing actor keeps its stored actor_type (the actor node is the
-// identity; the type segment matters at creation).
-func resolveActivityActors(c *Client, specs []string, sessionID string) ([]string, error) {
+// identity; the type segment matters at creation). b is the write batch
+// collecting the event's documents: a created actor rides the event's ONE
+// commit instead of its own; nil falls back to EnsureActor (single-use
+// paths).
+func resolveActivityActors(c *Client, specs []string, sessionID string, b *writeBatch) ([]string, error) {
 	if len(specs) == 0 {
 		doc, found, err := c.GetOne(sessionID)
 		if err != nil {
@@ -366,7 +369,11 @@ func resolveActivityActors(c *Client, specs []string, sessionID string) ([]strin
 				return nil, fmt.Errorf("actor %q not found (a new actor requires a type segment: --actor %s:%s)",
 					p.name, p.name, allowedActorTypes())
 			}
-			if id, err = EnsureActor(c, p.name, p.actorType); err != nil {
+			if b != nil {
+				if _, err = b.addActor(p.name, p.actorType); err != nil {
+					return nil, err
+				}
+			} else if _, err = EnsureActor(c, p.name, p.actorType); err != nil {
 				return nil, err
 			}
 		}
