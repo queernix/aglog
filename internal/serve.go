@@ -253,16 +253,25 @@ func CmdServe(args []string) error {
 	c := NewClient(LoadConfig())
 	addr := fmt.Sprintf("127.0.0.1:%d", *port)
 	fmt.Printf("aglog serve: http://%s\n", addr)
-	// Explicit timeouts: a desktop-local CLI server, but still not willing to
-	// let a stuck peer hold a connection open forever. No graceful-shutdown
-	// signal handling — serve is a foreground tool; Ctrl-C is the shutdown.
+	// Explicit timeouts: a desktop-local CLI server, but still not willing
+	// to let a stuck peer hold a connection open forever. No
+	// graceful-shutdown signal handling — serve is a foreground tool; Ctrl-C
+	// is the shutdown.
 	srv := &http.Server{
 		Addr:              addr,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		Handler:           BuildMux(c, *token),
+		// WriteTimeout bounds the WHOLE handler + response write. Raised
+		// 30s → 120s (2026-12-02): a legitimate read handler can compute
+		// for tens of seconds on a large graph, and at 30s the write was
+		// silently killed mid-flight — live-observed as a connection reset
+		// with zero response bytes (curl exit 52, HTTP 000) after a ~54s
+		// /cluster run, while the daemon stayed healthy. Reads stay tight
+		// (request bodies are tiny); the generous budget belongs to
+		// compute-heavy GETs. See docs/operations.md §7.
+		WriteTimeout: 120 * time.Second,
+		IdleTimeout:  60 * time.Second,
+		Handler:      BuildMux(c, *token),
 	}
 	return srv.ListenAndServe()
 }

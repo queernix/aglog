@@ -8,7 +8,9 @@ package internal
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http/httptest"
 	"os"
@@ -196,10 +198,11 @@ func TestClusterSingletonsAndEmpty(t *testing.T) {
 	}
 }
 
-// TestClusterEmbeddingText pins the template mirror: the search query for
-// each embedded node is exactly the text the schema's @metadata.embedding
-// template renders ("{{summary}}. {{detail}}" / "{{statement}}. {{detail}}"),
-// so the query embeds to the document's own embedding.
+// TestClusterEmbeddingText pins the schema-template mirrors the
+// equivalence test reproduces the search path with: the query text for an
+// embedded node is exactly the string the engine's Handlebars template
+// renders ("{{summary}}. {{detail}}" / "{{statement}}. {{detail}}"),
+// verified live against /api/document?format=embedding.
 func TestClusterEmbeddingText(t *testing.T) {
 	a := parseActivity(map[string]any{"@id": "Activity/a1", "kind": "fix",
 		"summary": "fixed parser regex", "detail": "anchored the pattern", "at": "2026-11-29T10:00:00Z"})
@@ -215,6 +218,210 @@ func TestClusterEmbeddingText(t *testing.T) {
 		"statement": "ElapsedRaw is seconds", "detail": "wall-clock, not cpu", "at": "2026-11-29T10:05:00Z"})
 	if got := knowledgeEmbeddingText(k); got != "ElapsedRaw is seconds. wall-clock, not cpu" {
 		t.Fatalf("knowledgeEmbeddingText = %q", got)
+	}
+}
+
+// activityEmbeddingText mirrors the Activity @metadata.embedding template
+// (internal/schema.go: "{{summary}}. {{detail}}") — the exact string the
+// engine renders and embeds (verified against /api/document?format=
+// embedding). Test-only: it reconstructs the per-node search queries the
+// bulk-vector equivalence test compares against.
+func activityEmbeddingText(a Activity) string { return a.Summary() + ". " + a.Detail() }
+
+// knowledgeEmbeddingText mirrors the Knowledge template
+// ("{{statement}}. {{detail}}"). Test-only (see activityEmbeddingText).
+func knowledgeEmbeddingText(k Knowledge) string { return k.Statement() + ". " + k.Detail() }
+
+// waitForVectors polls the stored-vector view (the one /cluster reads) until
+// want documents of typ carry vectors, tolerating the transient
+// indexing-in-progress answer (ErrNotIndexed). Skips on any other plugin
+// error (no vector stack on this machine); fatals on deadline.
+func waitForVectors(t *testing.T, c *Client, typ string, want, timeoutSecs int) {
+	t.Helper()
+	deadline := time.Now().Add(time.Duration(timeoutSecs) * time.Second)
+	for {
+		v, err := c.Embeddings(typ)
+		if err != nil {
+			if errors.Is(err, ErrNotIndexed) && time.Now().Before(deadline) {
+				time.Sleep(500 * time.Millisecond)
+				continue
+			}
+			t.Skipf("embeddings plugin unavailable on this stack (%v) — vector stack required", err)
+		}
+		if len(v) >= want {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("stored vectors did not consolidate %d %s docs after %ds (have %d)",
+				want, typ, timeoutSecs, len(v))
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// TestClusterBulkVectorEquivalenceLive pins the equivalence contract that
+// lets /cluster read the STORED vectors in bulk (Client.Embeddings, two
+// calls) instead of running one embed-backed /api/search per node: the
+// search path's reported distance is exactly HALF the cosine distance
+// between the stored vectors — search_distance = (1-cos)/2, measured exact
+// to 6 decimals on 12.1.0-rc3 — a strictly monotone transform, so neighbor
+// rankings, id tie-breaks and assignments are identical on ANY corpus.
+// Skips when the vector stack is unavailable (the live-test pattern).
+func TestClusterBulkVectorEquivalenceLive(t *testing.T) {
+	setupCmdDB(t)
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Cluster Equiv"}); err != nil {
+		t.Fatal(err)
+	}
+	pg := []string{
+		"tuned postgresql autovacuum thresholds on the reports database",
+		"rebalanced postgresql vacuum workers to cut table bloat",
+		"documented postgresql vacuum tuning parameters for the ops runbook",
+	}
+	tsx := []string{
+		"refactored the react dashboard components to typescript strict mode",
+		"migrated react class components to typescript hooks",
+		"added typescript generics to the react form widgets",
+	}
+	all := append(append([]string{}, pg...), tsx...)
+	for _, s := range all {
+		if err := CmdLog([]string{"--kind", "implement", "--summary", s}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := NewClient(LoadConfig())
+
+	// Both views must be consolidated: the search index (full hit lists)
+	// AND the stored-vector set the bulk path reads.
+	waitForVectors(t, c, "Activity", len(all), 60)
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		hits, err := c.Search(all[0], SearchVector, []string{"Activity", "Knowledge"}, len(all)+1)
+		if err != nil {
+			t.Skipf("vector search unavailable on this stack (%v) — vector stack required", err)
+		}
+		if len(hits) >= len(all) {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	// Search path: per-node hit distances, each node's own rendered text
+	// as the query (the construction /cluster originally used).
+	acts, err := c.Activities()
+	if err != nil {
+		t.Fatal(err)
+	}
+	searchDist := map[string]map[string]float64{}
+	for _, a := range acts {
+		hits, err := c.Search(activityEmbeddingText(a), SearchVector, []string{"Activity", "Knowledge"}, len(all)+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		searchDist[a.ID()] = map[string]float64{}
+		for _, h := range hits {
+			searchDist[a.ID()][h.ID] = h.Distance
+		}
+	}
+
+	// Bulk path: stored vectors, local cosine distance.
+	vecs := map[string][]float64{}
+	for _, typ := range []string{"Activity", "Knowledge"} {
+		v, err := c.Embeddings(typ)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, e := range v {
+			vecs[id] = e
+		}
+	}
+	unit := map[string][]float64{}
+	for id, v := range vecs {
+		s := 0.0
+		for _, x := range v {
+			s += x * x
+		}
+		s = math.Sqrt(s)
+		if s == 0 {
+			continue
+		}
+		u := make([]float64, len(v))
+		for i, x := range v {
+			u[i] = x / s
+		}
+		unit[id] = u
+	}
+
+	// (1) The metric relation: |2*search − cosine| ≈ 0 for every pair the
+	// search path reported. A strict factor-2 means rank-identical.
+	const eps = 1e-4
+	pairs := 0
+	for id, dists := range searchDist {
+		for oid, sd := range dists {
+			if oid == id || unit[id] == nil || unit[oid] == nil {
+				continue
+			}
+			dot := 0.0
+			for i := range unit[id] {
+				dot += unit[id][i] * unit[oid][i]
+			}
+			if d := math.Abs(2*sd - (1 - dot)); d > eps {
+				t.Errorf("metric relation broken for %s→%s: 2*search=%.6f, cosine=%.6f (Δ%.2e)",
+					id, oid, 2*sd, 1-dot, d)
+			}
+			pairs++
+		}
+	}
+	if pairs < len(all)*(len(all)-1) {
+		t.Fatalf("compared only %d pairs — an index view is incomplete (search hits or stored vectors missing)", pairs)
+	}
+
+	// (2) Identical assignments through the same clustering core.
+	g, err := FetchGraph(c, GraphOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := make([]string, 0, len(g.Nodes))
+	for _, n := range g.Nodes {
+		nodes = append(nodes, n.ID)
+	}
+	searchHits := map[string][]clusterNeighbor{}
+	for id, dists := range searchDist {
+		for oid, d := range dists {
+			searchHits[id] = append(searchHits[id], clusterNeighbor{ID: oid, Distance: d})
+		}
+	}
+	bulkHits := map[string][]clusterNeighbor{}
+	for id := range unit {
+		for oid := range unit {
+			if oid == id {
+				continue
+			}
+			dot := 0.0
+			for i := range unit[id] {
+				dot += unit[id][i] * unit[oid][i]
+			}
+			bulkHits[id] = append(bulkHits[id], clusterNeighbor{ID: oid, Distance: 1 - dot})
+		}
+	}
+	assignSearch, _ := BuildClusterAssignments(nodes, searchHits, 2)
+	assignBulk, _ := BuildClusterAssignments(nodes, bulkHits, 2)
+	if fmt.Sprint(assignSearch) != fmt.Sprint(assignBulk) {
+		t.Fatalf("assignments differ between the search and bulk paths:\nsearch: %v\nbulk:   %v",
+			assignSearch, assignBulk)
+	}
+	// The equivalence must be over a real split, not a trivial one-cluster
+	// corpus: the two subject groups must occupy two different clusters.
+	clusterOf := func(summary string) string {
+		for _, a := range acts {
+			if a.Summary() == summary {
+				return assignBulk[a.ID()]
+			}
+		}
+		t.Fatalf("seeded activity %q not found", summary)
+		return ""
+	}
+	if clusterOf(pg[0]) == clusterOf(tsx[0]) {
+		t.Fatalf("corpus collapsed into one cluster — equivalence check is vacuous (%v)", assignBulk)
 	}
 }
 
@@ -248,31 +455,12 @@ func TestClusterServeLive(t *testing.T) {
 
 	// Vector indexing is asynchronous (the context tests' index catch-up
 	// window), and a doc becomes searchable BEFORE the full corpus is
-	// consolidated: a freshly indexed doc's neighborhood then contains only
-	// the partially indexed set, which can fabricate cross-group edges. The
-	// gate must therefore be the FULL view: every seeded text must return
-	// every seeded activity before the clustering assertions run.
+	// consolidated: clustering over a partially indexed set fabricates
+	// cross-group edges. /cluster reads the STORED-vector view, so the gate
+	// is that view: every seeded activity must have its vector before the
+	// assertions run.
 	all := append(append([]string{}, pg...), tsx...)
-	ready := 0
-	deadline := time.Now().Add(60 * time.Second)
-	for time.Now().Before(deadline) && ready < len(all) {
-		ready = 0
-		for _, s := range all {
-			hits, err := c.Search(s, SearchVector, []string{"Activity"}, len(all)+1)
-			if err != nil {
-				t.Skipf("vector search unavailable on this stack (%v) — vector stack required", err)
-			}
-			if len(hits) >= len(all) {
-				ready++
-			}
-		}
-		if ready < len(all) {
-			time.Sleep(500 * time.Millisecond)
-		}
-	}
-	if ready < len(all) {
-		t.Fatal("vector index did not consolidate the seeded corpus after 60s (index catch-up)")
-	}
+	waitForVectors(t, c, "Activity", len(all), 60)
 
 	ts := httptest.NewServer(BuildMux(NewClient(LoadConfig()), ""))
 	t.Cleanup(ts.Close)
@@ -418,14 +606,20 @@ func TestClusterServerErrorPath(t *testing.T) {
 	}
 }
 
-// TestClusterPerfLive is the /cluster performance probe on a modest corpus
-// (report-only, the perfsmoke pattern): 40 activities across four subject
-// groups in a throwaway DB, one full clustering pass timed. Run:
+// TestClusterPerfLive is the /cluster performance acceptance probe on a
+// modest corpus (report + gate): ~100 embedded docs (70 activities + 30
+// knowledge, a third with long details) in a throwaway DB, one full
+// clustering pass must finish well inside a user-acceptable grouping
+// action — the gate is 10s. Context: the per-node-search implementation
+// this replaces cost a measured ~0.55s per /api/search against the live
+// database (~54s for its ~99 embedded docs — and the response then died on
+// the serve write timeout); the bulk-vector path is two plugin fetches plus
+// a local O(n²) pass. Run:
 //
 //	AGLOG_CLUSTER_PERF=1 go test ./internal/ -run TestClusterPerfLive -count=1 -v
 func TestClusterPerfLive(t *testing.T) {
 	if os.Getenv("AGLOG_CLUSTER_PERF") == "" {
-		t.Skip("set AGLOG_CLUSTER_PERF=1 to run the cluster perf probe (report only)")
+		t.Skip("set AGLOG_CLUSTER_PERF=1 to run the cluster perf probe (report + 10s gate)")
 	}
 	c := testClient(t)
 	if err := c.CreateDB("cluster perf", "throwaway"); err != nil {
@@ -436,49 +630,56 @@ func TestClusterPerfLive(t *testing.T) {
 	}
 	base := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 	subjects := []string{
-		"postgresql vacuum tuning",
-		"react typescript refactor",
-		"terminusdb woql indexing",
-		"go concurrency profiling",
+		"postgresql vacuum tuning", "react typescript refactor", "terminusdb woql indexing",
+		"go concurrency profiling", "sacct slurm accounting", "kubernetes ingress certificates",
 	}
+	long := strings.Repeat("The investigation also covered secondary effects on surrounding subsystems, ", 12)
 	batch := []map[string]any{
 		{"@type": "Actor", "@id": "Actor/perf", "name": "perf", "actor_type": "agent"},
+		{"@type": "Project", "@id": "Project/cluster-perf", "name": "cluster-perf"},
 		{"@type": "Session", "@id": "Session/perf", "actor": "Actor/perf",
 			"project": "Project/cluster-perf", "started_at": base, "summary": "perf"},
-		{"@type": "Project", "@id": "Project/cluster-perf", "name": "cluster-perf"},
 	}
-	for gi, subj := range subjects {
-		for i := 0; i < 10; i++ {
-			batch = append(batch, map[string]any{"@type": "Activity",
-				"@id": fmt.Sprintf("Activity/g%d-i%02d", gi, i), "kind": "implement",
-				"summary": fmt.Sprintf("%s step %d: %s work item %d", subj, i, subj, i),
-				"at":      base, "session": "Session/perf",
-				"mentions": []any{}, "produced": []any{}, "related_to": []any{},
-				"actors": []any{"Actor/perf"}})
+	const nAct, nKnow = 70, 30
+	for i := 0; i < nAct; i++ {
+		act := map[string]any{"@type": "Activity",
+			"@id": fmt.Sprintf("Activity/g%03d", i), "kind": "implement",
+			"summary": fmt.Sprintf("%s step %d in the ongoing workstream %d", subjects[i%len(subjects)], i, i),
+			"at":      base, "session": "Session/perf",
+			"mentions": []any{}, "produced": []any{}, "related_to": []any{},
+			"actors": []any{"Actor/perf"}}
+		if i%3 == 0 {
+			act["detail"] = long
 		}
+		batch = append(batch, act)
+	}
+	for i := 0; i < nKnow; i++ {
+		kn := map[string]any{"@type": "Knowledge",
+			"@id":       fmt.Sprintf("Knowledge/g%03d", i),
+			"statement": fmt.Sprintf("%s lesson %d: observed behavior in production %d", subjects[i%len(subjects)], i, i),
+			"at":        base, "about": []any{}}
+		if i%3 == 0 {
+			kn["detail"] = long
+		}
+		batch = append(batch, kn)
 	}
 	if _, err := c.Post(batch, "cluster perf", "seed", false); err != nil {
 		t.Fatal(err)
 	}
-	// Index catch-up (async embedding at commit): the gate is the FULL view
-	// (see TestClusterServeLive — partial neighborhoods fabricate edges),
-	// so poll until one seeded text sees every activity.
-	deadline := time.Now().Add(90 * time.Second)
-	for time.Now().Before(deadline) {
-		hits, err := c.Search(subjects[0]+" step 0", SearchVector, []string{"Activity"}, 45)
-		if err == nil && len(hits) >= 40 {
-			break
-		}
-		time.Sleep(time.Second)
+	// Index catch-up (async embedding at commit): gate on the STORED-vector
+	// view — every seeded doc must have its vector before timing.
+	waitForVectors(t, c, "Activity", nAct, 120)
+	waitForVectors(t, c, "Knowledge", nKnow, 120)
+
+	start := time.Now()
+	resp, err := FetchClusters(c, 5, time.Now().UTC())
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Two passes: the second exercises the warm path.
-	for pass := 1; pass <= 2; pass++ {
-		start := time.Now()
-		resp, err := FetchClusters(c, 5, time.Now().UTC())
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("pass %d: cluster over %d nodes → %d clusters in %s",
-			pass, resp.Counts.Nodes, resp.Counts.Clusters, time.Since(start))
+	t.Logf("cluster over %d embedded docs: %d nodes → %d clusters in %s",
+		nAct+nKnow, resp.Counts.Nodes, resp.Counts.Clusters, elapsed)
+	if elapsed > 10*time.Second {
+		t.Fatalf("clustering %d embedded docs took %s — over the 10s grouping-action budget", nAct+nKnow, elapsed)
 	}
 }
