@@ -268,6 +268,97 @@ func TestReplayDefersForwardReferences(t *testing.T) {
 	}
 }
 
+// TestReplayEndedSessionForwardParent is the LIVE corpus shape that broke
+// the first live rehearsal (event 57/113): the implementation session's
+// parent points at the planning session, but the implementation session
+// id sorts BEFORE the planning session id (minted first by the backfill)
+// — an ENDED session whose parent references a LATER-id session. The
+// start flush strips the parent (deferred); the session-end Replace must
+// strip it TOO — re-sending the original doc would dangle the edge
+// against a target where the planning session does not exist yet — and
+// the parent edge lands as a post-phase link commit.
+func TestReplayEndedSessionForwardParent(t *testing.T) {
+	c := testClient(t)
+	if err := c.CreateDB("aglog replay fixture", "throwaway"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ApplySchema(SchemaDocs()); err != nil {
+		t.Fatal(err)
+	}
+	post := func(doc map[string]any, author, message string) string {
+		t.Helper()
+		ids, err := c.Post([]map[string]any{doc}, author, message, false)
+		if err != nil {
+			t.Fatalf("fixture post (%s): %v", message, err)
+		}
+		return ids[0]
+	}
+	post(map[string]any{"@type": "Actor", "@id": "Actor/hermes",
+		"name": "hermes", "actor_type": "agent"}, "aglog", "ensure actor hermes")
+	if _, err := EnsureProject(c, "Parented", ""); err != nil {
+		t.Fatal(err)
+	}
+	session := func(summary string) string {
+		return post(map[string]any{"@type": "Session", "actor": "Actor/hermes",
+			"project": "Project/parented", "started_at": nowUTC(),
+			"summary": summary}, "hermes", "session start: Parented")
+	}
+	// A is minted FIRST → its UuidV7 id sorts BEFORE B's.
+	a := session("implementation session")
+	b := session("planning session")
+	// A gains parent → B: a FORWARD edge (the live backfill shape).
+	if _, err := ApplyLink(c, a, "parent", b, "hermes"); err != nil {
+		t.Fatal(err)
+	}
+	// End A — the writer's wholesale-Replace shape.
+	adoc, found, err := c.GetOne(a)
+	if err != nil || !found {
+		t.Fatalf("session A: found=%v err=%v", found, err)
+	}
+	adoc["ended_at"] = nowUTC()
+	if err := c.Replace(adoc, "hermes", "session end"); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := PlanReplay(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Events) != 2 || !plan.Events[0].SessionEnd {
+		t.Fatalf("plan events wrong (want ended session A first): %+v", plan.Events)
+	}
+	if len(plan.Deferred) != 1 || plan.Deferred[0].Subject != a ||
+		plan.Deferred[0].Pred != "parent" || plan.Deferred[0].Object != b || plan.Deferred[0].Set {
+		t.Fatalf("deferred links = %+v, want %s --parent--> %s (single-valued)", plan.Deferred, a, b)
+	}
+
+	tgt := testClient(t)
+	stats, err := Replay(c, tgt, plan, io.Discard)
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if len(stats.Verification) != 0 {
+		t.Fatalf("instance dumps differ:\n%s", strings.Join(stats.Verification, "\n"))
+	}
+	if stats.EventCommits != 3 || stats.DeferredLinks != 1 {
+		t.Fatalf("stats = %+v, want 3 event commits (A start+end, B start) + 1 deferred link", stats)
+	}
+	// The parent edge exists in the target with the source's value.
+	tdoc, found, err := tgt.GetOne(a)
+	if err != nil || !found {
+		t.Fatalf("session A missing in target: %v", err)
+	}
+	if got := str(tdoc, "parent"); got != b {
+		t.Fatalf("A.parent = %q, want %q", got, b)
+	}
+	// The edge landed as the post-phase link commit (the newest commit).
+	entries := commitLog(t, tgt)
+	want := "link " + a + " parent " + b
+	if entries[0].Message != want || entries[0].Author != "hermes" {
+		t.Fatalf("newest commit = %q/%q, want %q/hermes", entries[0].Message, entries[0].Author, want)
+	}
+}
+
 // TestReplayRefusesExistingTarget: the replay is idempotent-unsafe by
 // construction — a non-fresh target must be refused, never merged into.
 func TestReplayRefusesExistingTarget(t *testing.T) {
