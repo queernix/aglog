@@ -723,3 +723,55 @@ func (c *Client) Search(q, mode string, docTypes []string, count int) ([]SearchH
 	}
 	return hits, nil
 }
+
+// Embeddings fetches the STORED embedding vectors for one document type in
+// bulk, via the vectorlink plugin endpoint
+// (GET /api/plugin/search-embeddings/<account>/<db>?doc_type=<T>). Wire
+// shape on 12.1.0-rc3 as answered to this client (no Accept header): a
+// single JSON object {"doc_embeddings": {"<doc id>": [floats, ...]}, ...}
+// — one vector per document, keyed by the short aglog id ("Activity/…").
+// These are the exact vectors the index serves /api/search from; fetching
+// them in bulk lets callers compute distances locally instead of paying one
+// embed-backed search per node (each search re-embeds its query text and
+// cost a measured ~0.55s against the live database — ~54s for the ~99
+// embedded docs there, versus well under a second for two bulk fetches).
+func (c *Client) Embeddings(docType string) (map[string][]float64, error) {
+	path := "/api/plugin/search-embeddings/" + c.cfg.Account + "/" + c.cfg.DB + "?doc_type=" + docType
+	data, status, err := c.do("GET", path, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status < 200 || status >= 300 {
+		if isSearchNotIndexed(data) {
+			return nil, fmt.Errorf("embeddings: %w: HTTP %d: %s", ErrNotIndexed, status, truncate(string(data), 200))
+		}
+		return nil, apiErr("embeddings", status, data)
+	}
+	var e struct {
+		DocEmbeddings map[string][]float64 `json:"doc_embeddings"`
+	}
+	if err := json.Unmarshal(data, &e); err != nil {
+		return nil, fmt.Errorf("decode embeddings response: %w; body: %s", err, truncate(string(data), 300))
+	}
+	return e.DocEmbeddings, nil
+}
+
+// ErrNotIndexed marks the plugin's TRANSIENT not-yet answer (HTTP 404,
+// api:SearchNotIndexed): the vector stack exists but this database's index
+// has not caught up — callers poll, they do not give up. Structural check
+// on the api:error @type field, never message text.
+var ErrNotIndexed = errors.New("data product not indexed yet (indexing in progress)")
+
+// isSearchNotIndexed reports whether an error body is the documented
+// indexing-in-progress answer. Parsed structurally, not by message text.
+func isSearchNotIndexed(data []byte) bool {
+	var e struct {
+		Error struct {
+			Type string `json:"@type"`
+		} `json:"api:error"`
+	}
+	if err := json.Unmarshal(data, &e); err != nil {
+		return false
+	}
+	return e.Error.Type == "api:SearchNotIndexed"
+}

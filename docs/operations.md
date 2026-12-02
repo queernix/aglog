@@ -16,7 +16,7 @@ compaction, draft until Tasks 18h/18i land.
 
 Contents: §1 podman machine · §2 storage, snapshots, restore · §3 dev-clone
 drill · §4 backup-recovery gotchas · §5 server wedge · §6 migrations +
-upgrades.
+upgrades · §7 aglog serve timeouts.
 
 ## 1. Podman machine
 
@@ -359,3 +359,29 @@ clone rehearsal (review-verified, zero information loss) → live `migrate
 place, sessions rewired 1:1, 54/54 activities attributed, review output
 byte-identical, reindex complete, context smoke green) → post snapshot as
 the new baseline.
+
+## 7. `aglog serve` timeouts
+
+The Desktop API server (`aglog serve`) runs with `ReadHeaderTimeout` 5s /
+`ReadTimeout` 10s / `IdleTimeout` 60s / `WriteTimeout` **120s**
+(`internal/serve.go`).
+
+The write timeout bounds the WHOLE handler + response write, so it is also
+the ceiling on legitimate compute time for a read handler. It was raised
+30s → 120s on 2026-12-02 after a live incident (**TESTED**): `GET
+/api/v1/cluster` against `admin/agentlog` (~99 embedded docs) computed for
+~54–57s server-side, but the 30s deadline — set when the request arrived —
+had already expired, so the response write was silently killed mid-flight:
+the client saw `curl: (52) Empty reply from server`, HTTP 000, zero
+response bytes, while the daemon stayed healthy (subsequent `/graph`
+calls fine). A completed handler whose response cannot be delivered is the
+worst failure mode: no error envelope, no log line, no client-side retry
+hint.
+
+Reads stay tight (request bodies are tiny — the only body in the API is
+the `/link` POST); the generous budget belongs to compute-heavy GETs on
+large graphs. `/cluster` itself no longer needs it (it now fetches the
+stored embedding vectors in bulk and computes distances locally — ~1.3s
+measured against the live DB, was ~54s), but any slow-but-legitimate
+handler now either completes inside 120s or fails with a real RST that is
+at least attributable, instead of a guaranteed mid-flight reset at 30s.

@@ -17,6 +17,7 @@ package internal
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -67,16 +68,6 @@ func clusterK(r *http.Request) int {
 	}
 	return min(n, clusterKMax)
 }
-
-// activityEmbeddingText mirrors the Activity @metadata.embedding template
-// (internal/schema.go: "{{summary}}. {{detail}}") — querying the index with
-// the document's own rendered text embeds to the document's embedding, so
-// the hit list is the node's true neighborhood.
-func activityEmbeddingText(a Activity) string { return a.Summary() + ". " + a.Detail() }
-
-// knowledgeEmbeddingText mirrors the Knowledge template
-// ("{{statement}}. {{detail}}").
-func knowledgeEmbeddingText(k Knowledge) string { return k.Statement() + ". " + k.Detail() }
 
 // BuildClusterAssignments is the deterministic clustering core (pure — the
 // fixtures and the tests drive it with controlled hit lists).
@@ -171,11 +162,21 @@ func BuildClusterAssignments(nodes []string, hits map[string][]clusterNeighbor, 
 
 // FetchClusters computes GET /cluster against the live database: the node
 // universe from /graph (every node id gets an assignment), the embedded set
-// from the Activity/Knowledge lists, one vector search per embedded node
-// (its own rendered text as the query — the same /api/search machinery the
-// context command's search path uses), then the deterministic core. Any
-// search failure is a hard error: clustering IS the vector index, there is
-// no term path to fall back to.
+// from the Activity/Knowledge lists, and the neighbor graph from the STORED
+// embedding vectors fetched in bulk (two plugin calls) with cosine distances
+// computed locally — O(n²) over 768-float vectors, milliseconds at desktop
+// scale.
+//
+// Equivalence with the per-node search path this replaced is pinned live
+// (TestClusterBulkVectorEquivalenceLive): /api/search's vector mode reports
+// distance (1-cos)/2 — exactly half the cosine distance between the stored
+// vectors — a strictly monotone transform, so neighbor rankings, id
+// tie-breaks and assignments are identical on any corpus. The bulk path
+// exists because the search path re-embeds every query text and each search
+// cost a measured ~0.55s against the live database (~54s for the ~99
+// embedded docs, which also sailed past the serve WriteTimeout and reset
+// the connection). Any fetch failure is a hard error: clustering IS the
+// vector index, there is no term path to fall back to.
 func FetchClusters(c *Client, k int, now time.Time) (ClusterJSON, error) {
 	g, err := FetchGraph(c, GraphOptions{})
 	if err != nil {
@@ -189,33 +190,74 @@ func FetchClusters(c *Client, k int, now time.Time) (ClusterJSON, error) {
 	if err != nil {
 		return ClusterJSON{}, err
 	}
-	texts := map[string]string{}
+	ids := make([]string, 0, len(activities)+len(knowledge))
 	for _, a := range activities {
-		texts[a.ID()] = activityEmbeddingText(a)
+		ids = append(ids, a.ID())
 	}
 	for _, kn := range knowledge {
-		texts[kn.ID()] = knowledgeEmbeddingText(kn)
+		ids = append(ids, kn.ID())
 	}
-	ids := make([]string, 0, len(texts))
-	for id := range texts {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids) // deterministic search order
+	sort.Strings(ids) // deterministic pass order
 
-	hits := map[string][]clusterNeighbor{}
+	// The stored vectors — the same embeddings the index serves searches
+	// from — fetched in two bulk calls instead of one embed-backed search
+	// per node. Vectors for docs outside the embedded set are ignored by
+	// construction (hits are only built between `ids` members).
+	vecs := map[string][]float64{}
 	if len(ids) > 0 {
-		// Ask for every embedded node + self: neighbor selection happens
-		// client-side with the stable (distance, id) ranking, so the result
-		// cannot depend on the search API's own tie ordering or truncation.
-		count := len(ids) + 1
-		for _, id := range ids {
-			sh, err := c.Search(texts[id], SearchVector, []string{"Activity", "Knowledge"}, count)
+		for _, typ := range []string{"Activity", "Knowledge"} {
+			v, err := c.Embeddings(typ)
 			if err != nil {
 				return ClusterJSON{}, err
 			}
-			for _, h := range sh {
-				hits[id] = append(hits[id], clusterNeighbor{ID: h.ID, Distance: h.Distance})
+			for id, e := range v {
+				vecs[id] = e
 			}
+		}
+	}
+
+	// L2-normalize once; a zero-norm or absent vector means the doc is not
+	// in the index (async catch-up) — it clusters singly. Mismatched
+	// dimensions (model/reindex skew) make a pair incomparable: skip the
+	// edge rather than compute garbage.
+	unit := make(map[string][]float64, len(ids))
+	for _, id := range ids {
+		v := vecs[id]
+		if len(v) == 0 {
+			continue
+		}
+		s := 0.0
+		for _, x := range v {
+			s += x * x
+		}
+		s = math.Sqrt(s)
+		if s == 0 {
+			continue
+		}
+		u := make([]float64, len(v))
+		for i, x := range v {
+			u[i] = x / s
+		}
+		unit[id] = u
+	}
+
+	// All-pairs cosine distance (1-cos), self excluded. Values may carry
+	// float noise around 0 for near-identical texts; rankings — the only
+	// thing the clustering core consumes — are unaffected.
+	hits := make(map[string][]clusterNeighbor, len(unit))
+	for _, id := range ids {
+		if unit[id] == nil {
+			continue
+		}
+		for _, oid := range ids {
+			if oid == id || unit[oid] == nil || len(unit[id]) != len(unit[oid]) {
+				continue
+			}
+			dot := 0.0
+			for i := range unit[id] {
+				dot += unit[id][i] * unit[oid][i]
+			}
+			hits[id] = append(hits[id], clusterNeighbor{ID: oid, Distance: 1 - dot})
 		}
 	}
 
