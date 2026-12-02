@@ -251,6 +251,26 @@ func (c *Client) List(docType string) ([]map[string]any, error) {
 	return docs, nil
 }
 
+// ListAllDocs returns EVERY instance document (all @types): as_list with
+// unfold=false so references stay id strings. rc3 silently ignores
+// unknown GET params, so callers filtering by @type must sanity-check the
+// returned @types client-side — this method applies no filter at all.
+func (c *Client) ListAllDocs() ([]map[string]any, error) {
+	params := url.Values{"as_list": {"true"}, "unfold": {"false"}}
+	data, status, err := c.do("GET", c.docPath(), params, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status < 200 || status >= 300 {
+		return nil, apiErr("list all docs", status, data)
+	}
+	var docs []map[string]any
+	if err := json.Unmarshal(data, &docs); err != nil {
+		return nil, fmt.Errorf("decode all docs: %w; body: %s", err, truncate(string(data), 300))
+	}
+	return docs, nil
+}
+
 // GetOne fetches a single document by id; found=false when absent.
 func (c *Client) GetOne(id string) (map[string]any, bool, error) {
 	params := url.Values{"id": {id}, "as_list": {"true"}, "unfold": {"false"}}
