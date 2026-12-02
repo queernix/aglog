@@ -216,8 +216,22 @@ func EnsureRepository(c *Client, name, remote, path string) (string, error) {
 			return id, nil
 		}
 	}
-	// Drift merge: replace only when a non-empty arg differs from the stored
-	// value; empty args preserve the stored values in the replacement body.
+	if body := repositoryDriftBody(doc, id, slug, remote, path); body != nil {
+		if err := c.Replace(body, "aglog", "ensure repository "+slug); err != nil {
+			return "", err
+		}
+	}
+	return id, nil
+}
+
+// repositoryDriftBody returns the full Repository replacement body when a
+// non-empty remote/path argument differs from the stored document, or nil
+// when no replacement is needed. Empty arguments PRESERVE stored values
+// in the body (the documented empty-arg rule: a re-run without optional
+// flags never erases data). Shared by EnsureRepository (immediate
+// Replace) and the write batch (residual Replace after the event's
+// single insert commit — a Replace cannot ride an array POST).
+func repositoryDriftBody(doc map[string]any, id, slug, remote, path string) map[string]any {
 	if (remote != "" && str(doc, "remote") != remote) || (path != "" && str(doc, "path") != path) {
 		body := repositoryBody(id, slug, remote, path)
 		if remote == "" && str(doc, "remote") != "" {
@@ -226,11 +240,9 @@ func EnsureRepository(c *Client, name, remote, path string) (string, error) {
 		if path == "" && str(doc, "path") != "" {
 			body["path"] = str(doc, "path")
 		}
-		if err := c.Replace(body, "aglog", "ensure repository "+slug); err != nil {
-			return "", err
-		}
+		return body
 	}
-	return id, nil
+	return nil
 }
 
 // repositoryBody builds a Repository payload with only the non-empty

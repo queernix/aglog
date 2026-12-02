@@ -55,20 +55,25 @@ func sessionStart(args []string) error {
 	}
 
 	c := NewClient(LoadConfig())
-	actorID, err := EnsureActor(c, *actor, *actorType)
+	// ONE commit per logical event (Task 18h): the actor, project and
+	// repository (all referenced by the Session) and the Session itself
+	// land together in a single array POST with the logical message.
+	b := newWriteBatch(c)
+	actorID, err := b.addActor(*actor, *actorType)
 	if err != nil {
 		return err
 	}
-	projectID, err := EnsureProject(c, *project, *projectDesc)
+	projectID, err := b.addProject(*project, *projectDesc)
 	if err != nil {
 		return err
 	}
 	// --repo: ensure the Repository node and attach the session to it
-	// (Task 18e). Empty --repo-remote/--repo-path leave stored values alone.
+	// (Task 18e). Empty --repo-remote/--repo-path leave stored values
+	// alone; drift on non-empty args queues a residual Replace after the
+	// event's commit (the rare path).
 	var repoID string
 	if *repo != "" {
-		repoID, err = EnsureRepository(c, *repo, *repoRemote, *repoPath)
-		if err != nil {
+		if repoID, err = b.addRepository(*repo, *repoRemote, *repoPath); err != nil {
 			return err
 		}
 	}
@@ -114,17 +119,14 @@ func sessionStart(args []string) error {
 	if parentID != "" {
 		doc["parent"] = parentID
 	}
-	ids, err := c.Post([]map[string]any{doc}, *actor, "session start: "+*project, false)
+	id, err := b.flush(doc, *actor, "session start: "+*project)
 	if err != nil {
 		return err
 	}
-	if len(ids) == 0 {
-		return errors.New("session start: server returned no document ids")
-	}
-	if err := WriteState(State{SessionID: ids[0], Actor: *actor, Project: *project, ProjectID: projectID}); err != nil {
+	if err := WriteState(State{SessionID: id, Actor: *actor, Project: *project, ProjectID: projectID}); err != nil {
 		return err
 	}
-	fmt.Println(ids[0])
+	fmt.Println(id)
 	return nil
 }
 

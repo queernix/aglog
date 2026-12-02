@@ -218,50 +218,40 @@ func mcpLogTool(_ context.Context, _ *mcp.CallToolRequest, in mcpLogIn) (*mcp.Ca
 	}
 
 	c := NewClient(LoadConfig())
+	// ONE commit per logical event (Task 18h): the CLI's batched write
+	// path, mirrored here — the MCP tools inherit the same cadence.
+	b := newWriteBatch(c)
 	// Activity-level attribution (Task 18g) — the CLI's --actor semantics
 	// via the shared resolver: absent resolves to [session.actor] at write
 	// time; name entries resolve only pre-existing actors; name:type may
-	// create with explicit provenance. Resolved BEFORE any ensure-write so
-	// a bad spec records nothing at all.
-	actorIDs, err := resolveActivityActors(c, in.Actors, sid)
+	// create with explicit provenance. Resolved BEFORE any collect-write
+	// so a bad spec records nothing at all.
+	actorIDs, err := resolveActivityActors(c, in.Actors, sid, b)
 	if err != nil {
 		return nil, mcpLogOut{}, err
 	}
-	mentionIDs, err := EnsureConcepts(c, in.Mentions)
+	mentionIDs, err := b.addConcepts(in.Mentions)
 	if err != nil {
 		return nil, mcpLogOut{}, err
 	}
 	var repoID string
 	if in.Repo != "" {
-		if repoID, err = EnsureRepository(c, in.Repo, "", ""); err != nil {
+		if repoID, err = b.addRepository(in.Repo, "", ""); err != nil {
 			return nil, mcpLogOut{}, err
 		}
 	}
 	var artifactIDs []string
 	if in.Commit != "" {
-		id, err := EnsureArtifact(c, in.Commit, "")
+		id, err := b.addArtifact(in.Commit, "", in.Commit, repoID, actor)
 		if err != nil {
 			return nil, mcpLogOut{}, err
-		}
-		if err := attachArtifactCommit(c, id, in.Commit, actor); err != nil {
-			return nil, mcpLogOut{}, err
-		}
-		if repoID != "" {
-			if err := attachArtifactRepository(c, id, repoID, actor); err != nil {
-				return nil, mcpLogOut{}, err
-			}
 		}
 		artifactIDs = append(artifactIDs, id)
 	}
 	for _, p := range in.Artifacts {
-		id, err := EnsureArtifact(c, p, "")
+		id, err := b.addArtifact(p, "", "", repoID, actor)
 		if err != nil {
 			return nil, mcpLogOut{}, err
-		}
-		if repoID != "" {
-			if err := attachArtifactRepository(c, id, repoID, actor); err != nil {
-				return nil, mcpLogOut{}, err
-			}
 		}
 		artifactIDs = append(artifactIDs, id)
 	}
@@ -286,20 +276,19 @@ func mcpLogTool(_ context.Context, _ *mcp.CallToolRequest, in mcpLogIn) (*mcp.Ca
 	if outcome != "" {
 		doc["outcome"] = outcome
 	}
-	// actors was resolved before any ensure-write (see above).
+	// actors was resolved before any collect-write (see above).
 	doc["actors"] = actorIDs
-	ids, err := c.Post([]map[string]any{doc}, actor, fmt.Sprintf("%s: %s", kind, in.Summary), false)
+	// ONE commit for the whole event (Task 18h) — the batch's array POST
+	// carries the Activity plus everything it references.
+	id, err := b.flush(doc, actor, fmt.Sprintf("%s: %s", kind, in.Summary))
 	if err != nil {
 		return nil, mcpLogOut{}, err
 	}
-	if len(ids) == 0 {
-		return nil, mcpLogOut{}, errors.New("log: server returned no document ids")
-	}
-	st.LastActivityID = ids[0]
+	st.LastActivityID = id
 	if err := WriteState(st); err != nil {
 		return nil, mcpLogOut{}, err
 	}
-	return nil, mcpLogOut{ID: ids[0]}, nil
+	return nil, mcpLogOut{ID: id}, nil
 }
 
 // --- aglog_know ------------------------------------------------------------
@@ -335,7 +324,10 @@ func mcpKnowTool(_ context.Context, _ *mcp.CallToolRequest, in mcpKnowIn) (*mcp.
 	}
 
 	c := NewClient(LoadConfig())
-	aboutIDs, err := EnsureConcepts(c, in.About)
+	// ONE commit per logical event (Task 18h) — the CLI's batched write
+	// path, mirrored here.
+	b := newWriteBatch(c)
+	aboutIDs, err := b.addConcepts(in.About)
 	if err != nil {
 		return nil, mcpKnowOut{}, err
 	}
@@ -353,14 +345,11 @@ func mcpKnowTool(_ context.Context, _ *mcp.CallToolRequest, in mcpKnowIn) (*mcp.
 			doc["discovered_in"] = disc
 		}
 	}
-	ids, err := c.Post([]map[string]any{doc}, actor, "know: "+truncate(statement, 80), false)
+	id, err := b.flush(doc, actor, "know: "+truncate(statement, 80))
 	if err != nil {
 		return nil, mcpKnowOut{}, err
 	}
-	if len(ids) == 0 {
-		return nil, mcpKnowOut{}, errors.New("know: server returned no document ids")
-	}
-	return nil, mcpKnowOut{ID: ids[0]}, nil
+	return nil, mcpKnowOut{ID: id}, nil
 }
 
 // --- aglog_session ---------------------------------------------------------
@@ -411,17 +400,20 @@ func mcpSessionStart(in mcpSessionIn) (*mcp.CallToolResult, mcpSessionOut, error
 		return nil, mcpSessionOut{}, fmt.Errorf("unknown actor_type %q (allowed: %s)", actorType, allowedActorTypes())
 	}
 	c := NewClient(LoadConfig())
-	actorID, err := EnsureActor(c, in.Actor, actorType)
+	// ONE commit per logical event (Task 18h) — the CLI's batched write
+	// path, mirrored here.
+	b := newWriteBatch(c)
+	actorID, err := b.addActor(in.Actor, actorType)
 	if err != nil {
 		return nil, mcpSessionOut{}, err
 	}
-	projectID, err := EnsureProject(c, in.Project, "")
+	projectID, err := b.addProject(in.Project, "")
 	if err != nil {
 		return nil, mcpSessionOut{}, err
 	}
 	var repoID string
 	if in.Repo != "" {
-		if repoID, err = EnsureRepository(c, in.Repo, in.RepoRemote, in.RepoPath); err != nil {
+		if repoID, err = b.addRepository(in.Repo, in.RepoRemote, in.RepoPath); err != nil {
 			return nil, mcpSessionOut{}, err
 		}
 	}
@@ -466,17 +458,14 @@ func mcpSessionStart(in mcpSessionIn) (*mcp.CallToolResult, mcpSessionOut, error
 	if parentID != "" {
 		doc["parent"] = parentID
 	}
-	ids, err := c.Post([]map[string]any{doc}, in.Actor, "session start: "+in.Project, false)
+	id, err := b.flush(doc, in.Actor, "session start: "+in.Project)
 	if err != nil {
 		return nil, mcpSessionOut{}, err
 	}
-	if len(ids) == 0 {
-		return nil, mcpSessionOut{}, errors.New("session start: server returned no document ids")
-	}
-	if err := WriteState(State{SessionID: ids[0], Actor: in.Actor, Project: in.Project, ProjectID: projectID}); err != nil {
+	if err := WriteState(State{SessionID: id, Actor: in.Actor, Project: in.Project, ProjectID: projectID}); err != nil {
 		return nil, mcpSessionOut{}, err
 	}
-	return nil, mcpSessionOut{ID: ids[0]}, nil
+	return nil, mcpSessionOut{ID: id}, nil
 }
 
 func mcpSessionEnd() (*mcp.CallToolResult, mcpSessionOut, error) {

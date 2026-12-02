@@ -1,0 +1,236 @@
+package internal
+
+import (
+	"errors"
+)
+
+// writeBatch collects the documents of ONE logical event and flushes them
+// as ONE TerminusDB commit (plan Task 18h). The Ensure* helpers each do
+// GET-then-own-POST — one commit per document — which made 53% of the
+// live DB's commit log ensure-family noise; every commit mints an
+// immutable delta layer plus rollup layers, so commit-per-doc was the
+// disk-growth multiplier. The batch keeps the SAME GET pre-flight and the
+// SAME document shapes (the wire contract is unchanged — only the commit
+// cadence collapses) and collects the missing documents for one array
+// POST: the document API resolves referential integrity in array order
+// within a single commit.
+//
+// Ordering rule: referenced documents are added BEFORE the documents that
+// reference them (repository before artifacts, concepts/actors before the
+// activity, actor/project/repository before the session). The primary
+// document — the event's own document, which references the rest — is
+// appended last by flush.
+//
+// Residual commits (documented, rare paths): a Replace cannot ride the
+// single insert commit, so the add methods queue replacements (repository
+// drift merges, commit/repository pins on PRE-EXISTING artifacts) and the
+// flush issues them AFTER the event's commit, each its own commit. The
+// common forward path queues nothing.
+type writeBatch struct {
+	c       *Client
+	docs    []map[string]any
+	pending []func() error // residual Replaces, run after the event's commit
+}
+
+func newWriteBatch(c *Client) *writeBatch { return &writeBatch{c: c} }
+
+// add appends doc to the batch, deduplicating by @id (first add wins).
+// Callers must add referenced documents first (see the ordering rule).
+func (b *writeBatch) add(doc map[string]any) {
+	if id := str(doc, "@id"); id != "" {
+		for _, d := range b.docs {
+			if str(d, "@id") == id {
+				return
+			}
+		}
+	}
+	b.docs = append(b.docs, doc)
+}
+
+// addConcept ensures a Concept in the batch — EnsureConcept's semantics
+// (the Slugify'd label is the @id, the ORIGINAL text is the stored label;
+// empty labels are skipped silently) minus its own commit.
+func (b *writeBatch) addConcept(label string) (string, error) {
+	slug := Slugify(label)
+	if slug == "" {
+		return "", nil
+	}
+	id := "Concept/" + slug
+	if _, found, err := b.c.GetOne(id); err != nil {
+		return "", err
+	} else if !found {
+		b.add(map[string]any{"@type": "Concept", "@id": id, "label": label})
+	}
+	return id, nil
+}
+
+// addConcepts ensures a list of Concepts and returns their ids
+// (EnsureConcepts' semantics).
+func (b *writeBatch) addConcepts(labels []string) ([]string, error) {
+	ids := make([]string, 0, len(labels))
+	for _, l := range labels {
+		id, err := b.addConcept(l)
+		if err != nil {
+			return nil, err
+		}
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// addActor ensures an Actor in the batch — EnsureActor's semantics (an
+// EXPLICIT actor_type on create; an existing actor is returned as-is).
+func (b *writeBatch) addActor(name, actorType string) (string, error) {
+	id := "Actor/" + Slugify(name)
+	if _, found, err := b.c.GetOne(id); err != nil {
+		return "", err
+	} else if !found {
+		b.add(map[string]any{"@type": "Actor", "@id": id, "name": name,
+			"actor_type": actorType})
+	}
+	return id, nil
+}
+
+// addProject ensures a Project in the batch (EnsureProject's semantics:
+// desc only used at creation).
+func (b *writeBatch) addProject(name, desc string) (string, error) {
+	id := "Project/" + Slugify(name)
+	if _, found, err := b.c.GetOne(id); err != nil {
+		return "", err
+	} else if !found {
+		doc := map[string]any{"@type": "Project", "@id": id, "name": name, "started_at": nowUTC()}
+		if desc != "" {
+			doc["description"] = desc
+		}
+		b.add(doc)
+	}
+	return id, nil
+}
+
+// addRepository ensures a Repository in the batch. Creation is the common
+// forward path (the document rides the event's commit). The RARE drift
+// path — the repository exists and a non-empty remote/path argument
+// differs from the stored value (EnsureRepository's Replace-on-drift
+// semantics) — queues the replacement as a residual Replace the flush
+// issues after the event's commit; empty arguments leave stored values
+// alone, so `log --repo` never queues anything.
+func (b *writeBatch) addRepository(name, remote, path string) (string, error) {
+	slug := Slugify(name)
+	if slug == "" {
+		return "", errors.New("ensure repository: name is empty")
+	}
+	id := "Repository/" + slug
+	doc, found, err := b.c.GetOne(id)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		b.add(repositoryBody(id, slug, remote, path))
+		return id, nil
+	}
+	if body := repositoryDriftBody(doc, id, slug, remote, path); body != nil {
+		b.pending = append(b.pending, func() error {
+			return b.c.Replace(body, "aglog", "ensure repository "+slug)
+		})
+	}
+	return id, nil
+}
+
+// addArtifact ensures an Artifact in the batch. The optional commit pin
+// and repository edge are written INLINE on a newly created artifact —
+// the common forward path lands the complete document (identical shape to
+// ensure-then-pin-then-attach) in the event's one commit, no Replaces. A
+// PRE-EXISTING artifact keeps its stored document and the pins are queued
+// as residual Replaces after the flush (Task 18h's documented rare path:
+// pin/attach on pre-existing artifacts stay separate commits). Pins that
+// already match the stored values are no-ops (attachArtifact* semantics).
+func (b *writeBatch) addArtifact(path, kind, commit, repoID, author string) (string, error) {
+	id := ArtifactID(path)
+	if _, found, err := b.c.GetOne(id); err != nil {
+		return "", err
+	} else if !found {
+		doc := map[string]any{"@type": "Artifact", "@id": id, "path": path, "at": nowUTC()}
+		if kind != "" {
+			doc["kind"] = kind
+		}
+		if commit != "" {
+			doc["commit"] = commit
+		}
+		if repoID != "" {
+			doc["repository"] = repoID
+		}
+		b.add(doc)
+		return id, nil
+	}
+	if commit != "" {
+		b.pending = append(b.pending, func() error {
+			return attachArtifactCommit(b.c, id, commit, author)
+		})
+	}
+	if repoID != "" {
+		b.pending = append(b.pending, func() error {
+			return attachArtifactRepository(b.c, id, repoID, author)
+		})
+	}
+	return id, nil
+}
+
+// flush appends primary — the event's own document, referencing the
+// collected ones — and lands the whole batch as ONE commit: a single
+// array POST with the LOGICAL event message (author and message land on
+// the one commit; the per-doc "ensure concept X" noise is gone). Queued
+// residual Replaces (rare drift/pin paths) run afterwards, each its own
+// commit. Returns the primary document's id.
+func (b *writeBatch) flush(primary map[string]any, author, message string) (string, error) {
+	if primary != nil {
+		b.add(primary)
+	}
+	docs := b.docs
+	for {
+		ids, err := b.c.Post(docs, author, message, false)
+		if err == nil {
+			if len(ids) == 0 {
+				return "", errors.New("write batch: server returned no document ids")
+			}
+			for _, f := range b.pending {
+				if err := f(); err != nil {
+					return "", err
+				}
+			}
+			// The primary is the array's last document, so its id is the
+			// last one.
+			return ids[len(ids)-1], nil
+		}
+		if !errors.Is(err, ErrDuplicateDocument) {
+			return "", err
+		}
+		// Batch-aware race recovery (createRaceDoc generalized to the
+		// array case): the POST is all-or-nothing, so a concurrent creator
+		// of ANY batched id fails the whole flush. Re-read ALL batch ids —
+		// an id that now exists is the RACE WINNER's document (idempotent
+		// ensure semantics: the winner IS the correct document), so accept
+		// it and retry with only the missing ones. Primary documents carry
+		// server-minted ids and never collide. Each iteration either drops
+		// a document or surfaces the original error, so the loop
+		// terminates.
+		missing := make([]map[string]any, 0, len(docs))
+		for _, d := range docs {
+			id := str(d, "@id")
+			if id == "" {
+				missing = append(missing, d) // server-minted primary
+				continue
+			}
+			if _, found, gerr := b.c.GetOne(id); gerr != nil || !found {
+				missing = append(missing, d)
+			}
+		}
+		if len(missing) == len(docs) {
+			// No batched id is visible yet — not a race the re-read can
+			// resolve; surface the original duplicate error.
+			return "", err
+		}
+		docs = missing
+	}
+}

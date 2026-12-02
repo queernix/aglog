@@ -45,7 +45,11 @@ func CmdKnow(args []string) error {
 	}
 
 	c := NewClient(LoadConfig())
-	aboutIDs, err := EnsureConcepts(c, splitCSV(*about))
+	// ONE commit per logical event (Task 18h): the about-concepts and the
+	// Knowledge doc land together in a single array POST with the logical
+	// message.
+	b := newWriteBatch(c)
+	aboutIDs, err := b.addConcepts(splitCSV(*about))
 	if err != nil {
 		return err
 	}
@@ -74,13 +78,10 @@ func CmdKnow(args []string) error {
 		doc["discovered_in"] = disc
 	}
 
-	ids, err := c.Post([]map[string]any{doc}, actor, "know: "+truncate(statement, 80), false)
+	id, err := b.flush(doc, actor, "know: "+truncate(statement, 80))
 	if err != nil {
 		return err
 	}
-	if len(ids) == 0 {
-		return errors.New("know: server returned no document ids")
-	}
-	fmt.Println(ids[0])
+	fmt.Println(id)
 	return nil
 }
