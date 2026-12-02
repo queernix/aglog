@@ -192,6 +192,18 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 		writeJSON(w, rf)
 	}))
 
+	mux.HandleFunc("GET /api/v1/cluster", auth(func(w http.ResponseWriter, r *http.Request) {
+		// Read-only semantic clustering (spec §3.2): k coerces to the
+		// default on bad values and clamps at the ceiling; the effective
+		// value is echoed in the response.
+		resp, err := FetchClusters(c, clusterK(r), time.Now().UTC())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
+			return
+		}
+		writeJSON(w, resp)
+	}))
+
 	mux.HandleFunc("POST /api/v1/link", auth(func(w http.ResponseWriter, r *http.Request) {
 		// 1 MiB body cap (spec §3.1 Body cap): oversized requests fail as
 		// 400 bad_request instead of being buffered in full.
