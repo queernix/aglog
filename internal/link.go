@@ -75,7 +75,7 @@ func ApplyLink(c *Client, subject, pred, object, author string) (string, error) 
 		}
 		// Add one edge. If a concurrent agent added this same edge after our
 		// read, the store dedupes it (inserts:0) — no error either way.
-		query = woqlAddTriple(subject, pred, object)
+		query = woqlAddTriple(subject, pred, woqlValueNode(object))
 	} else {
 		query = woqlReplaceLink(subject, pred, object)
 	}
@@ -97,10 +97,10 @@ func woqlReplaceLink(subject, pred, object string) map[string]any {
 	delBranch := woqlAnd(
 		woqlTriple(woqlNodeConst(subject), woqlNodeConst(pred), woqlNodeVar("Old")),
 		woqlDeleteTriple(subject, pred, woqlValueVar("Old")),
-		woqlAddTriple(subject, pred, object))
+		woqlAddTriple(subject, pred, woqlValueNode(object)))
 	addBranch := woqlAnd(
 		woqlNot(woqlTriple(woqlNodeConst(subject), woqlNodeConst(pred), woqlNodeVar("Any"))),
-		woqlAddTriple(subject, pred, object))
+		woqlAddTriple(subject, pred, woqlValueNode(object)))
 	return woqlOr(delBranch, addBranch)
 }
 

@@ -190,9 +190,11 @@ func EnsureArtifact(c *Client, path, kind string) (string, error) {
 // names dedupe onto one node. remote/path follow EnsureAglogQuery's
 // Replace-on-drift semantics with one refinement, pinned by test: a
 // NON-EMPTY argument overwrites a differing stored value; an EMPTY argument
-// LEAVES the stored value alone (PUT replaces wholesale, so an empty-side
-// drift merge re-sends the stored value). Re-running with no optional flags
-// is therefore always a no-op and never erases stored remote/path.
+// LEAVES the stored value alone. Re-running with no optional flags is
+// therefore always a no-op and never erases stored remote/path. Drift
+// updates land as per-field conditional WOQL replaces (plan Task 18j) —
+// concurrent writers to the same document can no longer lose each other's
+// fields.
 func EnsureRepository(c *Client, name, remote, path string) (string, error) {
 	slug := Slugify(name)
 	if slug == "" {
@@ -216,33 +218,43 @@ func EnsureRepository(c *Client, name, remote, path string) (string, error) {
 			return id, nil
 		}
 	}
-	if body := repositoryDriftBody(doc, id, slug, remote, path); body != nil {
-		if err := c.Replace(body, "aglog", "ensure repository "+slug); err != nil {
-			return "", err
-		}
+	if _, err := applyRepositoryDrift(c, doc, id, slug, remote, path); err != nil {
+		return "", err
 	}
 	return id, nil
 }
 
-// repositoryDriftBody returns the full Repository replacement body when a
-// non-empty remote/path argument differs from the stored document, or nil
-// when no replacement is needed. Empty arguments PRESERVE stored values
-// in the body (the documented empty-arg rule: a re-run without optional
-// flags never erases data). Shared by EnsureRepository (immediate
-// Replace) and the write batch (residual Replace after the event's
-// single insert commit — a Replace cannot ride an array POST).
-func repositoryDriftBody(doc map[string]any, id, slug, remote, path string) map[string]any {
-	if (remote != "" && str(doc, "remote") != remote) || (path != "" && str(doc, "path") != path) {
-		body := repositoryBody(id, slug, remote, path)
-		if remote == "" && str(doc, "remote") != "" {
-			body["remote"] = str(doc, "remote")
-		}
-		if path == "" && str(doc, "path") != "" {
-			body["path"] = str(doc, "path")
-		}
-		return body
+// applyRepositoryDrift lands EnsureRepository's drift merge as per-field
+// conditional WOQL replaces (plan Task 18j) — one /api/woql transaction
+// per non-empty remote/path argument that differs from the stored value,
+// never a wholesale document PUT. doc is the caller's read: production
+// passes the fresh GET, the interleave tests a deliberately stale one to
+// prove a concurrent writer's fields survive. Untouched fields get NO
+// transaction (the empty-arg-preserves-stored rule holds trivially), so
+// they can never be clobbered; a concurrent change to a field being set
+// surfaces as a conflict, and the driver re-reads, re-plans and retries,
+// bounded at maxConflictAttempts. Returns the conflicts observed.
+func applyRepositoryDrift(c *Client, doc map[string]any, id, slug, remote, path string) (int, error) {
+	return applyConditional(c, id, "aglog", "ensure repository "+slug, doc,
+		sentinelErrorf(ErrNotFound, "repository %s not found", id),
+		func(d map[string]any) []fieldUpdate {
+			return repositoryDriftPlan(d, remote, path)
+		})
+}
+
+// repositoryDriftPlan returns the per-field updates of one drift merge: a
+// NON-EMPTY remote/path argument that differs from the stored value becomes
+// a fieldUpdate; empty arguments and already-matching values plan nothing
+// (a re-run without optional flags lands no transaction at all).
+func repositoryDriftPlan(doc map[string]any, remote, path string) []fieldUpdate {
+	var ups []fieldUpdate
+	if remote != "" && str(doc, "remote") != remote {
+		ups = append(ups, fieldUpdate{pred: "remote", old: str(doc, "remote"), new: remote})
 	}
-	return nil
+	if path != "" && str(doc, "path") != path {
+		ups = append(ups, fieldUpdate{pred: "path", old: str(doc, "path"), new: path})
+	}
+	return ups
 }
 
 // repositoryBody builds a Repository payload with only the non-empty

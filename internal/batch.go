@@ -21,15 +21,16 @@ import (
 // document — the event's own document, which references the rest — is
 // appended last by flush.
 //
-// Residual commits (documented, rare paths): a Replace cannot ride the
-// single insert commit, so the add methods queue replacements (repository
-// drift merges, commit/repository pins on PRE-EXISTING artifacts) and the
-// flush issues them AFTER the event's commit, each its own commit. The
-// common forward path queues nothing.
+// Residual commits (documented, rare paths): an update cannot ride the
+// single insert commit, so the add methods queue them (repository drift
+// merges, commit/repository pins on PRE-EXISTING artifacts) and the flush
+// issues them AFTER the event's commit, each its own commit — conditional
+// per-field WOQL transactions (plan Task 18j), never wholesale document
+// PUTs. The common forward path queues nothing.
 type writeBatch struct {
 	c       *Client
 	docs    []map[string]any
-	pending []func() error // residual Replaces, run after the event's commit
+	pending []func() error // residual conditional applies, run after the event's commit
 }
 
 func newWriteBatch(c *Client) *writeBatch { return &writeBatch{c: c} }
@@ -113,9 +114,9 @@ func (b *writeBatch) addProject(name, desc string) (string, error) {
 // forward path (the document rides the event's commit). The RARE drift
 // path — the repository exists and a non-empty remote/path argument
 // differs from the stored value (EnsureRepository's Replace-on-drift
-// semantics) — queues the replacement as a residual Replace the flush
-// issues after the event's commit; empty arguments leave stored values
-// alone, so `log --repo` never queues anything.
+// semantics) — queues the conditional drift apply as a residual commit the
+// flush issues after the event's commit; empty arguments leave stored
+// values alone, so `log --repo` never queues anything.
 func (b *writeBatch) addRepository(name, remote, path string) (string, error) {
 	slug := Slugify(name)
 	if slug == "" {
@@ -130,9 +131,10 @@ func (b *writeBatch) addRepository(name, remote, path string) (string, error) {
 		b.add(repositoryBody(id, slug, remote, path))
 		return id, nil
 	}
-	if body := repositoryDriftBody(doc, id, slug, remote, path); body != nil {
+	if len(repositoryDriftPlan(doc, remote, path)) > 0 {
 		b.pending = append(b.pending, func() error {
-			return b.c.Replace(body, "aglog", "ensure repository "+slug)
+			_, err := applyRepositoryDrift(b.c, doc, id, slug, remote, path)
+			return err
 		})
 	}
 	return id, nil
@@ -141,11 +143,12 @@ func (b *writeBatch) addRepository(name, remote, path string) (string, error) {
 // addArtifact ensures an Artifact in the batch. The optional commit pin
 // and repository edge are written INLINE on a newly created artifact —
 // the common forward path lands the complete document (identical shape to
-// ensure-then-pin-then-attach) in the event's one commit, no Replaces. A
-// PRE-EXISTING artifact keeps its stored document and the pins are queued
-// as residual Replaces after the flush (Task 18h's documented rare path:
-// pin/attach on pre-existing artifacts stay separate commits). Pins that
-// already match the stored values are no-ops (attachArtifact* semantics).
+// ensure-then-pin-then-attach) in the event's one commit, no residual
+// commits. A PRE-EXISTING artifact keeps its stored document and the pins
+// are queued as conditional applies after the flush (Task 18h's documented
+// rare path: pin/attach on pre-existing artifacts stay separate commits).
+// Pins that already match the stored values are no-ops
+// (attachArtifact* semantics).
 func (b *writeBatch) addArtifact(path, kind, commit, repoID, author string) (string, error) {
 	id := ArtifactID(path)
 	if _, found, err := b.c.GetOne(id); err != nil {
@@ -166,12 +169,14 @@ func (b *writeBatch) addArtifact(path, kind, commit, repoID, author string) (str
 	}
 	if commit != "" {
 		b.pending = append(b.pending, func() error {
-			return attachArtifactCommit(b.c, id, commit, author)
+			_, err := attachArtifactCommit(b.c, id, commit, author)
+			return err
 		})
 	}
 	if repoID != "" {
 		b.pending = append(b.pending, func() error {
-			return attachArtifactRepository(b.c, id, repoID, author)
+			_, err := attachArtifactRepository(b.c, id, repoID, author)
+			return err
 		})
 	}
 	return id, nil
@@ -181,8 +186,8 @@ func (b *writeBatch) addArtifact(path, kind, commit, repoID, author string) (str
 // collected ones — and lands the whole batch as ONE commit: a single
 // array POST with the LOGICAL event message (author and message land on
 // the one commit; the per-doc "ensure concept X" noise is gone). Queued
-// residual Replaces (rare drift/pin paths) run afterwards, each its own
-// commit. Returns the primary document's id.
+// residual conditional applies (rare drift/pin paths) run afterwards, each
+// its own commit. Returns the primary document's id.
 func (b *writeBatch) flush(primary map[string]any, author, message string) (string, error) {
 	if primary != nil {
 		b.add(primary)
