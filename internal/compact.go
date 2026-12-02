@@ -475,7 +475,20 @@ func Replay(src, tgt *Client, plan *ReplayPlan, out io.Writer) (*ReplayStats, er
 		}
 		stats.EventCommits++
 		if ev.SessionEnd {
-			if err := tgt.Replace(ev.Doc, ev.Author, "session end"); err != nil {
+			// The end stamp lands on its own Replace — the current
+			// writer's two-commit session shape. The re-send is a
+			// FRESH COPY stripped of forward references, exactly like
+			// the start flush: re-sending the original doc would dangle
+			// a deferred edge against a target that does not hold the
+			// object yet (the live-rehearsal bug: an ended session
+			// whose parent references a later-id session) — the edge
+			// lands as a post-phase link commit instead.
+			endDoc, err := copyDoc(ev.Doc)
+			if err != nil {
+				return nil, err
+			}
+			stripForwardRefs(endDoc, deferredBySubject[ev.ID])
+			if err := tgt.Replace(endDoc, ev.Author, "session end"); err != nil {
 				return nil, fmt.Errorf("session end %s: %w", ev.ID, err)
 			}
 			stats.EventCommits++
