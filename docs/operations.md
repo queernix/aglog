@@ -238,16 +238,49 @@ until [ "$(curl -su admin:root -o /dev/null -w '%{http_code}' http://127.0.0.1:6
 # sweep the leaked suite DBs (§4), then re-run the suite
 ```
 
-**Current hypothesis.** Indexer state growth under suite churn: a
-fresh-restarted container idles at ~510 MB vs ~3.5 GB accumulated pre-restart
-across 30+ test DBs per run (each schema-applied and indexer-embedded)
-eventually starving the server. A systemic fix (fewer live-test DBs, suite
-chunking, or harness-side periodic restart) is queued behind Task 18h; until
-then the wedge is managed operationally.
+**Root cause (found 2026-12-02 — supersedes the earlier indexer hypothesis).**
+The wedge is **not the TerminusDB server**: it is VM-layer connection-path
+degradation in the podman machine. Evidence chain: identical consecutive
+`/api/info` probes from the host flapped `200 in 13ms → 10s timeout → 200 in
+13ms` while the container itself idled at ~12% CPU and the VM process
+(krunkit) burned a sustained ~126% cputime (measured by delta: ~37.8s of CPU
+per 30s wall, machine-restart-persistent while the container was idle).
+Container restarts clear the in-memory queue and help briefly — the request
+path degrades again within one suite run. **A full podman machine restart
+clears it** (TESTED: immediately after `podman machine stop && podman machine
+start`, probes went 6/6 clean and the full suite passed ×2 back-to-back).
 
-**Prevention.** Restart the container before a full-suite run — the wedge
-correlates with accumulated churn on one server incarnation, not with any
-single test.
+**Recovery runbook, in escalation order:**
+
+```bash
+# 1. Container restart (clears the brief version — try first):
+podman restart terminusdb
+until [ "$(curl -su admin:root -o /dev/null -w '%{http_code}' http://127.0.0.1:6363/api/info)" = "200" ]; do sleep 2; done
+# sweep the leaked suite DBs (§4), then re-run the suite
+
+# 2. If it wedges again within one run — MACHINE restart (the actual fix,
+#    TESTED 2026-12-02; data is safe: all durable state lives on host-side
+#    bind mounts):
+podman machine stop && podman machine start
+podman ps | grep -q terminusdb || podman start terminusdb
+until [ "$(curl -su admin:root -o /dev/null -w '%{http_code}' http://127.0.0.1:6363/api/info)" = "200" ]; do sleep 2; done
+# sweep leaked DBs (§4), re-run
+```
+
+**Diagnostic that distinguishes server-vs-path** (use before escalating):
+three identical quick probes — flapping fast/slow/fast with the container
+idle means the VM path, not the server:
+
+```bash
+for i in 1 2 3; do curl -su admin:root -o /dev/null -m 10 \
+  -w "probe $i: %{http_code} in %{time_total}s\n" http://127.0.0.1:6363/api/info; done
+```
+
+**Prevention.** Before a verification-grade suite run, run the flapping probe;
+if it shows any hang, machine-restart first. The residual VM CPU burn
+(~126% with an idle container, survives machine restarts) is a known
+open anomaly — it does not affect request latency when the path is healthy,
+but it is worth a podman/libkrun issue report if it persists.
 
 ## 6. Migrations & upgrades
 
