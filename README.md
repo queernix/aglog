@@ -46,8 +46,38 @@ hermes mcp add aglog --command "$(command -v aglog)" --args mcp
   silently re-adds the retired `Agent` class and corrupts the schema/data
   agreement — the version-skew guard only catches the forward direction.
 
-The weekly review cron, dogfooding conventions, and operational notes are
-documented in the operations section (Task 23 expands this README).
+## Operations
+
+Runbooks live in [`docs/operations.md`](docs/operations.md) — podman machine
+and durable-storage setup, cold snapshots + restore, the dev-clone drill,
+backup-recovery gotchas, server-wedge recovery, and the migration/upgrade
+discipline. The essentials:
+
+- **Snapshots are cold** (container stopped, `cp -a` of the bind-mounted
+  storage dir), taken before any live migration or compaction; baselines are
+  pinned under `aglog-data/snapshots/`.
+- **A suite that starts green then fails en masse with deadline-exceeded is
+  the server wedged**, not a regression — restart the container, sweep the
+  leaked DBs (`?force=true`), re-run.
+- **Upgrade rules** (see *Upgrading* above): `make install` after pulling;
+  end active sessions first; never run an old binary's `init` against a
+  migrated DB.
+
+The weekly review cron is live: Mondays 09:00 `America/New_York`, job
+`cba6371ba010` — `aglog review` plus clearly-correct `aglog link` curation
+under the `agent-activity-graph` skill; speculative links are deliberately
+left.
+
+### Data & disk
+
+Every TerminusDB commit writes an immutable delta layer, and rollup layers
+are kept for history — disk grows with commit count, not just data: one
+dogfooding day took the live DB from 454 MB to 673 MB on disk (~4.1k storage
+units; the same data exports to a 29 MB bundle). The growth control is
+write batching — one commit per logical event, logical commit messages only
+— with a user-gated export→import compaction (~96% reclaim, measured) for
+already-written history; [`docs/commit-cadence.md`](docs/commit-cadence.md)
+specifies both (draft until Tasks 18h/18i land).
 
 ## Attribution
 

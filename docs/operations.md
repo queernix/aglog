@@ -1,0 +1,318 @@
+# Operations runbook
+
+Operator procedures for the live `admin/agentlog` TerminusDB instance behind
+`aglog`. Commands are copy-pasteable from the macOS host shell; HTTP examples
+target `http://127.0.0.1:6363` with local-dev credentials `admin:root` (the
+compose port mapping binds 127.0.0.1 only — these credentials are not safe
+anywhere wider).
+
+Provenance: procedures marked **TESTED** were executed against the live
+system; primary sources are the snapshot manifests at
+`aglog-data/snapshots/*/manifest.md` (2026-12-01), the `terminusdb` ops skill,
+and live system state (re-verified 2026-12-02). Anything written against an
+approved-but-unlanded task is marked **DRAFT**. Companion document:
+[`commit-cadence.md`](commit-cadence.md) — write batching + history
+compaction, draft until Tasks 18h/18i land.
+
+Contents: §1 podman machine · §2 storage, snapshots, restore · §3 dev-clone
+drill · §4 backup-recovery gotchas · §5 server wedge · §6 migrations +
+upgrades.
+
+## 1. Podman machine
+
+TerminusDB runs under podman on a macOS VM (`podman-machine-default`,
+libkrun). Current shape (verified 2026-12-02 via `podman machine inspect`):
+8 CPUs, 8192 MiB memory, 100 GiB disk, user-mode networking on. The 8 GiB is
+deliberate: the earlier 4 GiB machine thrashed mid-suite at ~2.9 GB under
+full test-suite churn; 8 GiB is the approved fix and has held.
+
+### Mounts: init-time-only, `-v` replaces defaults
+
+Machine mounts cannot be changed after creation (`podman machine set` has no
+mount support), and `podman machine init -v` **replaces** the flag's defaults
+rather than appending — every default mount you want to keep must be
+re-specified alongside any addition. Podman's `-v` defaults (verbatim from
+`podman machine init --help`): `/Users:/Users`, `/private:/private`,
+`/var/folders:/var/folders`, `/Users/hermes/.config/containers:/etc/containers`.
+
+The aglog machine carries **five** mounts: those four defaults **plus**
+`/Volumes/Development` — the durable database bind lives under it, so a
+machine without that mount has no durable storage. `--user-mode-networking`
+is load-bearing: the published port (127.0.0.1:6363) depends on it.
+
+```bash
+podman machine init \
+  --cpus 8 --memory 8192 --disk-size 100 \
+  --user-mode-networking \
+  -v /Users:/Users \
+  -v /private:/private \
+  -v /var/folders:/var/folders \
+  -v /Users/hermes/.config/containers:/etc/containers \
+  -v /Volumes/Development:/Volumes/Development
+```
+
+**TESTED**: this is the machine created 2026-12-01 — the flag set is recorded
+in the ops log, and the five-mount list above was read back verbatim from the
+machine's own config JSON
+(`~/.config/containers/podman/machine/libkrun/podman-machine-default.json`)
+plus `podman machine init --help` on 2026-12-02. Storage on the host bind
+survived the recreation; baseline counts and hybrid search verified
+identical post-migration.
+
+Recreating the machine is a quiet-window operation (`podman machine rm`
+destroys anything stored inside the VM's own disk image; the host bind
+survives — §2):
+
+```bash
+cd /Volumes/Development/hermes-rw/aglog
+podman compose down
+podman machine rm podman-machine-default
+podman machine init --cpus 8 --memory 8192 --disk-size 100 --user-mode-networking \
+  -v /Users:/Users -v /private:/private -v /var/folders:/var/folders \
+  -v /Users/hermes/.config/containers:/etc/containers \
+  -v /Volumes/Development:/Volumes/Development
+podman machine start
+podman compose up -d
+curl -su admin:root -o /dev/null -w '%{http_code}\n' http://127.0.0.1:6363/api/info   # → 200
+```
+
+## 2. Durable storage, snapshots, restore
+
+### 2.1 Storage layout
+
+`docker-compose.yml` (repo root) bind-mounts the database onto the host
+filesystem, itself shared into the VM by the `/Volumes/Development` virtiofs
+mount:
+
+```
+/Volumes/Development/hermes-rw/aglog-data/terminusdb  ↔  /app/terminusdb/storage
+```
+
+Contents: `db/` (the database — content-addressed storage units plus rollup
+layers; see [`commit-cadence.md`](commit-cadence.md) for the growth model) and
+`vectorlink/` (the vector index store; measured 6.6 MB against 667 MB of `db/`
+on 2026-12-01 — the disk mass is commit layers, not the index). Being a host
+bind, data survives container restarts and `podman machine rm` alike; a
+podman *named volume* would live inside the VM's disk image and die with the
+machine — that is why the bind exists.
+
+Two compose env vars are load-bearing (12.1.0-rc3 image quirks, probed):
+
+- `TERMINUSDB_STORE=/app/terminusdb/storage` — the rc3 image does not export
+  it (contrary to its release notes); without it serve fails with `store
+  directory '/root/.terminusdb/db' does not exist`.
+- `TERMINUSDB_INDEXER_BACKEND=vectorlink` plus the `VECTORLINK_*` block — the
+  indexer embeds every indexed document at commit time via the host Ollama
+  endpoint (`host.containers.internal:11434`). Embedding params lock into
+  the vectorlink store at first init; switching providers later means
+  deleting `storage/vectorlink` and reindexing.
+
+### 2.2 Snapshot policy
+
+**Cold copies only — the container must be STOPPED.** A container-stopped
+`cp -a` of the bind dir is itself the complete, portable snapshot (the form
+proven to survive machine migrations). Never copy a live database.
+
+Layout: `aglog-data/snapshots/<date>_<label>/` holding `storage/` (the cold
+copy) and `manifest.md` (repo hash, node/link counts, schema + migration
+state, size, restore + drill results — copy the format from the existing
+manifests).
+
+Existing baselines (**TESTED**):
+
+| Snapshot | Live state pinned | Size |
+|---|---|---|
+| `2026-12-01_pre-actor-migration` | aglog @ `a264c76`; 196 nodes / 393 links; AglogQuery v2; vector index live | 454 MB |
+| `2026-12-01_post-actor-migration` | aglog @ `c9ae158`; 200 nodes / 407 links; 10-class Actor schema; migrations 001+002 applied | 673 MB |
+
+Take a new snapshot **before any live migration or history compaction**, and
+again after a successful one — the post-run snapshot becomes the new
+baseline. Both existing snapshots exist for exactly this reason (pre/post
+Actor migration).
+
+```bash
+cd /Volumes/Development/hermes-rw
+podman stop terminusdb                      # container STOPPED (podman compose down also works)
+DATE=$(date +%F); LABEL=<label>             # e.g. LABEL=pre-actor-migration
+mkdir -p "aglog-data/snapshots/${DATE}_${LABEL}"
+cp -a aglog-data/terminusdb "aglog-data/snapshots/${DATE}_${LABEL}/storage"
+podman start terminusdb
+# then write manifest.md next to storage/
+```
+
+### 2.3 Restore
+
+**TESTED** (pre-migration manifest; the restore-target state was re-verified
+by counts at snapshot time — 196 nodes / 393 links on the pre-actor
+baseline):
+
+```bash
+cd /Volumes/Development/hermes-rw
+podman stop terminusdb
+mv aglog-data/terminusdb aglog-data/terminusdb.pre-restore    # keep the bad state aside
+cp -a aglog-data/snapshots/<label>/storage aglog-data/terminusdb
+podman start terminusdb
+until [ "$(curl -su admin:root -o /dev/null -w '%{http_code}' http://127.0.0.1:6363/api/info)" = "200" ]; do sleep 2; done
+aglog graph | python3 -c 'import json,sys; g=json.load(sys.stdin); print(len(g["nodes"]), "nodes,", len(g["links"]), "links")'
+# → must equal the snapshot manifest's pinned counts
+```
+
+Equivalent alternative: point the compose bind at the snapshot's `storage/`
+and `podman compose up -d` — same rule either way: restart, then verify
+counts.
+
+## 3. Dev-clone drill
+
+For disposable dev copies of the live DB (rehearsing a migration, probing).
+**TESTED 2026-12-01** — clone `api:success`, 197 documents readable on the
+copy, drop clean. Commands verbatim from the pre-migration manifest:
+
+```bash
+# clone the live DB to a dev copy (Authorization-Remote is REQUIRED, even for
+# localhost sources — "No remote authorization supplied" otherwise; include
+# comment per the docs example — a review probe saw RequiredFieldsMissing
+# without it):
+curl -u admin:root -X POST http://127.0.0.1:6363/api/clone/admin/agentlog-migration-dev \
+  -H 'Content-Type: application/json' \
+  -H "Authorization-Remote: Basic $(printf 'admin:root' | base64)" \
+  -d '{"remote_url": "http://127.0.0.1:6363/admin/agentlog",
+       "label": "agentlog migration dev", "comment": "migration development copy"}'
+# drop it after the dev session (server must end canonical: [admin/agentlog]):
+curl -u admin:root -X DELETE 'http://127.0.0.1:6363/api/db/admin/agentlog-migration-dev'
+```
+
+Rules:
+
+- `Authorization-Remote` is required even for localhost sources; `comment`
+  is included per the docs example (a review probe saw
+  `RequiredFieldsMissing` without it, though label-only clones have also
+  succeeded — include it).
+- Verify documents on the copy before relying on it (read a few, check
+  counts).
+- Re-create the clone per dev session and **drop it when done** — dev clones
+  are ordinary databases that outlive the session that made them, and the
+  server must end canonical `[admin/agentlog]` (the acceptance run asserts
+  the DB list).
+
+## 4. Backup-recovery gotchas
+
+1. **`curl` exits 0 on HTTP 400/409** — transport success is not request
+   success. Gate on the parsed response body (`api:...` status) or on
+   `-w '%{http_code}'`; never branch on curl's exit code alone. This bit
+   twice in one day as silent DELETE failures (**TESTED** — pre-migration
+   manifest).
+2. **`api:DatabaseNotFinalized` → `?force=true`.** A DB interrupted
+   mid-creation (server crash/OOM/wedge) refuses plain `DELETE` with HTTP 400
+   `api:DatabaseNotFinalized`; appending `?force=true` deletes it. Six leaked
+   suite DBs were cleaned this way on 2026-12-01 (**TESTED** — pre-migration
+   manifest). A test harness exiting via `os.Exit` bypasses cleanup hooks and
+   leaks per-run DBs — sweep after any mid-suite crash or wedge.
+
+Sweep procedure:
+
+```bash
+curl -su admin:root http://127.0.0.1:6363/api/db/admin
+# anything other than admin/agentlog is a leak. For each leaked <db>:
+curl -su admin:root -X DELETE 'http://127.0.0.1:6363/api/db/admin/<db>'
+# if the response body reports api:DatabaseNotFinalized (HTTP 400), re-issue with force:
+curl -su admin:root -X DELETE 'http://127.0.0.1:6363/api/db/admin/<db>?force=true'
+# confirm the server ends canonical: [admin/agentlog]
+```
+
+## 5. The server wedge
+
+**Symptom.** A test suite (or any burst workload) whose early tests pass and
+whose tail then fails en masse with `context deadline exceeded` / `not
+reachable` — the server wedged under load: tens of throwaway-DB creations per
+run, each with schema apply + indexer embedding. This is **not** a code
+regression: do not debug code that passed on the previous run. Chronic during
+Phases 4b/4c (roughly every other full-suite run).
+
+**Recovery runbook** (**TESTED** — the sequence that cleared every
+occurrence):
+
+```bash
+podman restart terminusdb
+# wait for readiness before touching anything:
+until [ "$(curl -su admin:root -o /dev/null -w '%{http_code}' http://127.0.0.1:6363/api/info)" = "200" ]; do sleep 2; done
+# sweep the leaked suite DBs (§4), then re-run the suite
+```
+
+**Current hypothesis.** Indexer state growth under suite churn: a
+fresh-restarted container idles at ~510 MB vs ~3.5 GB accumulated pre-restart
+across 30+ test DBs per run (each schema-applied and indexer-embedded)
+eventually starving the server. A systemic fix (fewer live-test DBs, suite
+chunking, or harness-side periodic restart) is queued behind Task 18h; until
+then the wedge is managed operationally.
+
+**Prevention.** Restart the container before a full-suite run — the wedge
+correlates with accumulated churn on one server incarnation, not with any
+single test.
+
+## 6. Migrations & upgrades
+
+### 6.1 Migration commands
+
+```
+aglog migrate list              # registry vs applied migrations
+aglog migrate <id> [--dry-run]  # apply (or preview) one schema migration
+```
+
+Live example (**TESTED 2026-12-02**, post-Actor baseline):
+
+```
+001  applied    agent-to-actor: MoveClass Agent→Actor, Actor.actor_type (default agent), Session.agent→Session.actor; bootstraps MigrationRecord
+002  applied    activity-actors: Activity.actors Set<Actor> (native schema op) + WOQL join backfill (actors = session's actor)
+```
+
+- `--dry-run` prints the engine's `instance_operations`/`schema_operations`
+  counts plus the complete post-migration schema and writes nothing — use it
+  as the rehearsal gate: the returned schema must equal `SchemaDocs()`
+  exactly.
+- Applied migrations are recorded natively in the commit log (the
+  `ValidCommit` migration field) — the commit log IS the migration ledger.
+- Migrations apply through the engine's native `POST /api/migration` surface
+  in one atomic commit; a migration spanning several commits writes its
+  `MigrationRecord` only after all steps succeed (a partial failure re-applies
+  as a no-op on the completed steps). Released migrations are append-only —
+  fixes land as new migrations.
+
+### 6.2 Version-skew guard
+
+`aglog init` against a DB whose schema still contains the retired `Agent`
+class (the pre-migration signature) REFUSES with "run aglog migrate first" —
+it never PUTs new-schema classes onto unmigrated data. The guard catches the
+forward direction only; the reverse direction is closed by the upgrade rules
+below.
+
+### 6.3 Upgrade rules (normative)
+
+The README's *Upgrading* section carries the compact form; these are the
+operational statements.
+
+1. **`make install` after pulling.** A stale installed binary silently
+   rejects new flags and whitelists with usage or `predicate_not_allowed`
+   errors that look like bugs in the current code.
+2. **End active sessions before upgrading** (or restart the session right
+   after) — a pre-actor state file (legacy `agent` field) is only bridged
+   with a warning.
+3. **Never run an old binary's `aglog init` against a migrated DB.** It exits
+   0 and silently re-adds the retired `Agent` class, corrupting the schema/
+   data agreement — the version-skew guard only catches the forward
+   direction. Reverse-skew damage is the reason rule 1 exists.
+
+### 6.4 Pre-migration discipline (any schema change to the live DB)
+
+1. **Snapshot first** (§2.2) — cold, container stopped.
+2. **Rehearse on a dev clone** (§3): apply + full verification gates on the
+   clone; the `--dry-run` schema is a gate input (must equal `SchemaDocs()`).
+3. **Live run only on explicit user go**; log the run to the graph with its
+   outcome.
+4. **Snapshot again as the new baseline** (§2.2) and verify counts post-run.
+
+**TESTED end-to-end for the Actor migration (2026-12-01)**: pre snapshot →
+clone rehearsal (review-verified, zero information loss) → live `migrate
+001` + `002` (all gates passed on the live DB: 200 nodes / 407 links in
+place, sessions rewired 1:1, 54/54 activities attributed, review output
+byte-identical, reindex complete, context smoke green) → post snapshot as
+the new baseline.
