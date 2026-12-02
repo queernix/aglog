@@ -122,8 +122,18 @@ Existing baselines (**TESTED**):
 
 | Snapshot | Live state pinned | Size |
 |---|---|---|
-| `2026-12-01_pre-actor-migration` | aglog @ `a264c76`; 196 nodes / 393 links; AglogQuery v2; vector index live | 454 MB |
-| `2026-12-01_post-actor-migration` | aglog @ `c9ae158`; 200 nodes / 407 links; 10-class Actor schema; migrations 001+002 applied | 673 MB |
+| `2026-12-02_post-fresh-store` (snapshots/) | aglog @ `613d112`; 246 nodes / 502 links; 141-commit compacted history; **the current baseline** | 7.5 MB |
+
+Historical baselines are **held in `../../archive/`** (per the user
+directive, 2026-12-02) with their own README + restore instructions:
+`2026-12-01_pre-actor-migration` (454 MB, 196/393),
+`2026-12-01_post-actor-migration` (673 MB, 200/407),
+`2026-12-02_pre-compaction-swap` (1.0 GB, 241/490 — the restore point that
+was actually exercised during the swap incident),
+`2026-12-02_post-compaction` (1.0 GB, 241/490, compacted history on the old
+chunk mass), and `2026-12-02_pre-fresh-store` (1.0 GB, 246/502 — the held
+old-state copy from the fresh-store cycle). Prune from the oldest forward
+when comfortable.
 
 Take a new snapshot **before any live migration or history compaction**, and
 again after a successful one — the post-run snapshot becomes the new

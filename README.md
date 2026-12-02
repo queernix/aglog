@@ -71,13 +71,15 @@ left.
 ### Data & disk
 
 Every TerminusDB commit writes an immutable delta layer, and rollup layers
-are kept for history — disk grows with commit count, not just data: one
-dogfooding day took the live DB from 454 MB to 673 MB on disk (~4.1k storage
-units; the same data exports to a 29 MB bundle). The growth control is
-write batching — one commit per logical event, logical commit messages only
-— with a user-gated export→import compaction (~96% reclaim, measured) for
-already-written history; [`docs/commit-cadence.md`](docs/commit-cadence.md)
-specifies both (draft until Tasks 18h/18i land).
+are kept for history — disk grows with commit count, not just data (one
+heavy dogfooding day took the live DB from 454 MB to 673 MB). The growth
+control is write batching — one commit per logical event, logical commit
+messages only — and the chunk store does not garbage-collect deleted
+databases, so reclaiming accumulated history needs the periodic
+**fresh-store cycle** (snapshot → wipe → rebuild by clone; executed
+2026-12-02: 1.0 GB → 7.5 MB). See
+[docs/commit-cadence.md](docs/commit-cadence.md) for the full model and
+[docs/operations.md](docs/operations.md) for the runbooks.
 
 ## Attribution
 
