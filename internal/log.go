@@ -201,43 +201,55 @@ func CmdLog(args []string) error {
 	return nil
 }
 
-// attachArtifactCommit pins Artifact.commit on an existing artifact via
-// read-modify-write (PUT replaces wholesale, so the full fetched document is
-// re-sent with the pinned hash). Idempotent: an artifact already carrying
-// the same commit is left untouched (no commit). Task 18f: --commit creates
-// the artifact as {path: hash} and pins commit = hash in one logical step.
-func attachArtifactCommit(c *Client, artifactID, commit, author string) error {
+// attachArtifactCommit pins Artifact.commit on an existing artifact.
+// Idempotent: an artifact already carrying the same commit is left
+// untouched (no commit). Task 18f: --commit creates the artifact as
+// {path: hash} and pins commit = hash in one logical step.
+func attachArtifactCommit(c *Client, artifactID, commit, author string) (int, error) {
 	doc, found, err := c.GetOne(artifactID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !found {
-		return fmt.Errorf("artifact %s not found in db", artifactID)
+		return 0, fmt.Errorf("artifact %s not found in db", artifactID)
 	}
-	if str(doc, "commit") == commit {
-		return nil
-	}
-	doc["commit"] = commit
-	return c.Replace(doc, author, "pin artifact commit "+commit)
+	return applyArtifactField(c, doc, artifactID, "commit", commit, false, author, "pin artifact commit "+commit)
 }
 
-// attachArtifactRepository sets Artifact.repository on an existing artifact
-// via read-modify-write (PUT replaces wholesale, so the full fetched document
-// is re-sent with the new edge). Idempotent: an artifact already pointing at
-// repoID is left untouched (no commit). A differing existing repository is
-// overwritten — the caller logging the artifact declares its repo, and the
-// repository edge + hash-shaped path identify commits sufficiently (Task 18e).
-func attachArtifactRepository(c *Client, artifactID, repoID, author string) error {
+// attachArtifactRepository sets Artifact.repository on an existing artifact.
+// Idempotent: an artifact already pointing at repoID is left untouched (no
+// commit). A differing existing repository is overwritten — the caller
+// logging the artifact declares its repo, and the repository edge + hash-
+// shaped path identify commits sufficiently (Task 18e).
+func attachArtifactRepository(c *Client, artifactID, repoID, author string) (int, error) {
 	doc, found, err := c.GetOne(artifactID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !found {
-		return fmt.Errorf("artifact %s not found in db", artifactID)
+		return 0, fmt.Errorf("artifact %s not found in db", artifactID)
 	}
-	if str(doc, "repository") == repoID {
-		return nil
-	}
-	doc["repository"] = repoID
-	return c.Replace(doc, author, "attach artifact repository "+repoID)
+	return applyArtifactField(c, doc, artifactID, "repository", repoID, true, author, "attach artifact repository "+repoID)
+}
+
+// applyArtifactField sets one Artifact field (the commit pin or the
+// repository edge) via a per-field conditional WOQL replace (plan Task
+// 18j) — never a wholesale document PUT, so concurrent writers' OTHER
+// fields always survive. doc is the caller's read: production passes the
+// fresh GET, the interleave tests a deliberately stale one. Idempotent: a
+// field already carrying value plans nothing and lands no commit at all.
+// A differing stored value IS replaced (the caller logging the artifact
+// declares its repo/pin — Tasks 18e/18f), but only through a transaction
+// that first matches the value we read: a concurrent change surfaces as a
+// conflict and the driver re-reads, re-plans and retries, bounded at
+// maxConflictAttempts. Returns the conflicts observed.
+func applyArtifactField(c *Client, doc map[string]any, artifactID, field, value string, node bool, author, message string) (int, error) {
+	return applyConditional(c, artifactID, author, message, doc,
+		fmt.Errorf("artifact %s not found in db", artifactID),
+		func(d map[string]any) []fieldUpdate {
+			if str(d, field) == value {
+				return nil
+			}
+			return []fieldUpdate{{pred: field, old: str(d, field), new: value, node: node}}
+		})
 }

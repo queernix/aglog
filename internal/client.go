@@ -377,15 +377,34 @@ func woqlNot(query map[string]any) map[string]any {
 // transaction_retry_count), so one request is one atomic mutation even under
 // concurrent callers.
 func (c *Client) WoqlUpdate(query map[string]any, author, message string) error {
+	_, err := c.WoqlUpdateCounted(query, author, message)
+	return err
+}
+
+// WoqlUpdateCounted is WoqlUpdate plus the transaction's insert count — the
+// conditional-replace conflict signal (plan Task 18j). Probed live on
+// 12.1.0-rc3: a transaction whose query has ZERO solutions commits nothing
+// and still answers HTTP 200 with "inserts": 0 and empty bindings, while a
+// firing branch always inserts its AddTriple — so zero inserts means
+// "nothing was written" (the update is all-or-nothing), which for the
+// Or(swap-on-matched-old, guarded-add) field replace is exactly the
+// concurrent-writer-won case.
+func (c *Client) WoqlUpdateCounted(query map[string]any, author, message string) (int, error) {
 	data, status, err := c.do("POST", "/api/woql/"+c.cfg.Account+"/"+c.cfg.DB, nil,
 		map[string]any{"query": query, "commit_info": map[string]any{"author": author, "message": message}})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if status < 200 || status >= 300 {
-		return apiErr("woql update", status, data)
+		return 0, apiErr("woql update", status, data)
 	}
-	return nil
+	var resp struct {
+		Inserts int `json:"inserts"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return 0, fmt.Errorf("decode woql update response: %w; body: %s", err, truncate(string(data), 300))
+	}
+	return resp.Inserts, nil
 }
 
 // woqlAddTriple builds the AddTriple update verb — the atomic edge-add
@@ -395,12 +414,15 @@ func (c *Client) WoqlUpdate(query map[string]any, author, message string) error 
 // graph store dedupes Set edges (a duplicate AddTriple returns inserts:0,
 // no error) and schema-checks per transaction (a nonexistent object fails
 // with api:WOQLSchemaCheckFailure; a second value on a single-cardinality
-// property fails with instance_has_wrong_cardinality).
-func woqlAddTriple(subject, predicate, object string) map[string]any {
+// property fails with instance_has_wrong_cardinality). object is the
+// explicit value form — a document id (woqlValueNode) or a typed literal
+// (woqlLiteral, probed live: DataValue with an explicit xsd:string is
+// accepted in the AddTriple object position).
+func woqlAddTriple(subject, predicate string, object map[string]any) map[string]any {
 	return map[string]any{"@type": "AddTriple",
 		"subject":   woqlNodeConst(subject),
 		"predicate": woqlNodeConst(predicate),
-		"object":    woqlValueNode(object)}
+		"object":    object}
 }
 
 // woqlDeleteTriple builds the DeleteTriple update verb. object may be a
@@ -420,6 +442,13 @@ func woqlDataVar(v string) map[string]any { return map[string]any{"@type": "Data
 func woqlDataValue(typ, value string) map[string]any {
 	return map[string]any{"@type": "DataValue", "data": map[string]any{"@type": typ, "@value": value}}
 }
+
+// woqlLiteral builds a typed string literal constant — the object-position
+// value for literal-valued fields (Repository.remote/path, Artifact.commit).
+// Probed live on 12.1.0-rc3: Triple (as a constant filter), DeleteTriple and
+// AddTriple all accept DataValue with an explicit xsd:string; an untyped
+// string never matches a stored literal.
+func woqlLiteral(s string) map[string]any { return woqlDataValue("xsd:string", s) }
 
 // woqlGte / woqlEquals build the comparison primitives (natural ordering on
 // typed values; Equals unifies, so it also binds variables to constants).
