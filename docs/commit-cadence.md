@@ -1,12 +1,10 @@
 # Commit cadence & history compaction
 
-> **DRAFT — verify against the landed implementation when Tasks 18h/18i
-> land.** Task 18h (write batching) and Task 18i (history compaction by
-> replay) are approved but in flight at the time of writing; Task 18j
-> (concurrent-replace safety) is sequenced between them (after 18h, before
-> 18i). Sections 2 and 3 are written against the approved task texts, not
-> against landed code — each carries a verify-at-land note. Section 1 is
-> measured, probed fact (terminusdb skill, 2026-12-01) and is stable.
+> **Status: FINAL (2026-12-02).** Tasks 18h (write batching), 18j
+> (concurrent-replace safety), and 18i (history compaction by replay) have
+> all landed; the live compaction swap and the fresh-store cycle were both
+> executed and verified on 2026-12-02. Every claim below is measured against
+> the live system; superseded claims are corrected in place with dated notes.
 
 Companion runbook: [`operations.md`](operations.md) (§2 snapshots + restore,
 §4 leaked-DB sweep, §6 migration discipline).
@@ -23,15 +21,25 @@ TerminusDB 12.1 storage model, probed live on 2026-12-01:
   backs a historic view. There is no background reclamation of history.
 - **Deduplication is native** (content-addressed storage — five
   near-identical commits added exactly one new storage unit in a live
-  probe), and **deleted databases reclaim their storage fully**
-  (create+commit+delete restored the unit count exactly — test-suite DB
-  churn does not leak).
+  probe). **[CORRECTED 2026-12-02]** An earlier revision claimed deleted
+  databases reclaim their storage fully — that probe was MISLED BY DEDUP:
+  the throwaway test DB's chunks had deduplicated almost entirely against
+  existing ones, so its "reclamation" was one exclusive chunk. Measured on
+  the real thing: dropping a 1.0 GB database left the chunk count unchanged
+  (4,103 storage units before AND after). **The chunk store does not
+  garbage-collect a deleted database's layers.**
 - **The levers that actually reclaim disk:** `squash` — collapses commits and
   DISCARDS intermediate history; **forbidden by policy here** (commit pins
   and audit history are the point of this graph, and native squash is
-  whole-branch only — no selective squash exists). A fresh **export→import
-  cycle** is the honest reclaim: a 454 MB-on-disk DB exported to a 29 MB
-  bundle (~96% reduction; data intact; TerminusDB-level time-travel resets).
+  whole-branch only — no selective squash exists). **[CORRECTED 2026-12-02]**
+  An earlier revision named export→import as the honest ~96% reclaim — that
+  conflated the export-BUNDLE size (29 MB) with on-disk reclamation: the
+  imported database's new layers were written into the SAME chunk store,
+  leaving the old mass in place. The reclaim that actually works is the
+  **fresh-store cycle** (executed 2026-12-02): hold the state (cold snapshot
+  + instance dump), wipe the storage directory, start a fresh server, and
+  rebuild by cross-server clone of the compacted database — measured result:
+  **1.0 GB → 7.5 MB** (~99%; 4,103 → 301 storage units).
 - **Write pattern is the growth multiplier.** Many small commits accumulate
   layers fastest. Measured on the live DB (2026-12-01): **53% of all commits
   were ensure-family noise** — 167 of 316 (62 ensure concept, 37 ensure
@@ -58,10 +66,11 @@ live log the ensure family was the majority (counts above).
 
 ## 2. Write batching — one commit per logical event
 
-> **DRAFT — verify against the landed implementation when Task 18h lands.**
-> Written against the approved task text; 18h's commit-cadence tests will pin
-> the exact behavior (one commit per invocation, the logical message, batch
-> race recovery).
+> **LANDED + PROVEN LIVE (18h, commit `477588c`).** The cadence tests pin the
+> exact behavior (one commit per invocation — log was 8, know 4, session
+> start 4, all → 1 — the logical message, batch race recovery), and the live
+> proof ran in production: a dogfood `aglog log` grew `/api/log` by exactly
+> 1 with the logical message and the actor as author.
 
 Semantics per Task 18h:
 
@@ -105,17 +114,19 @@ Semantics per Task 18h:
 
 ## 3. History compaction by replay
 
-> **DRAFT — verify against the landed implementation when Task 18i lands.**
-> Written against the approved task text; executes after 18h and 18j. The
-> swap is user-gated.
+> **EXECUTED 2026-12-02 (live swap + fresh-store cycle, both verified).**
+> This section was written against the approved Task 18i text; it is now
+> grounded in the landed implementation and the executed operations.
 
 **When warranted.** Batching slows FUTURE growth; it does not reclaim the
-existing layer mass. Compaction is the one-time reclaim of pre-batching
-history. It is user-gated; the operational trigger is disk growth dominated
-by history rather than data — measured anchor: 673 MB on-disk against a
-29 MB export bundle (an order of magnitude). Watch
-`du -sh aglog-data/terminusdb/db` and the day-over-day trend; a widening
-gap between on-disk size and export-bundle size is the compaction signal.
+existing layer mass. Compaction reconstructs the history in the
+one-commit-per-event shape (executed: **325 commits, 53% ensure-noise →
+139 commits, one init-phase message**), and the paired fresh-store cycle
+reclaims the on-disk mass (executed: **1.0 GB → 7.5 MB**). User-gated; the
+operational trigger is disk growth dominated by history rather than data.
+Watch `du -sh aglog-data/terminusdb` and the storage-unit count
+(`ls aglog-data/terminusdb/db | wc -l`); a widening gap between on-disk
+size and the data's true weight is the compaction signal.
 Always batch first (18h) so new growth is already at the intended rate
 before paying for a compaction.
 
