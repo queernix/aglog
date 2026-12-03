@@ -22,6 +22,17 @@ package internal
 // terminusdb:///data/Knowledge/...) and a Handlebars template that renders
 // them into the text that gets embedded. No commas between GraphQL fields
 // (the parser rejects them).
+//
+// Embedding coverage (migration 003): the four PROSE classes embed —
+// Activity (summary + detail), Knowledge (statement + detail), Concept
+// (label + description) and Project (name + description). The thin
+// identifier classes — Actor, Session, Artifact, Repository — deliberately
+// carry NO block: their embeddable text is names, paths and session ids
+// that embed to near-arbitrary vectors carrying no semantic signal, and
+// those vectors also degrade the PCA basis of the client's 3D projection
+// (the accepted coverage analysis — plan Task 21, "Embedding coverage
+// expansion"). Widening the coverage is a new migration + a spec §3.2
+// amendment, never an edit here; TestSchemaEmbeddingCoverage pins this.
 func SchemaDocs() []map[string]any {
 	opt := func(class string) map[string]any { return map[string]any{"@type": "Optional", "@class": class} }
 	set := func(class string) map[string]any { return map[string]any{"@type": "Set", "@class": class} }
@@ -55,7 +66,17 @@ func SchemaDocs() []map[string]any {
 			"description":  opt("xsd:string"),
 			"status":       opt("xsd:string"),
 			"started_at":   opt("xsd:dateTime"),
-			"repositories": set("Repository")},
+			"repositories": set("Repository"),
+			// co_mention (migration 004): the Project↔Project provenance
+			// edge — derived when one write mentions 2+ projects
+			// (comention.go; the same Set-dedupe upsert semantics as every
+			// Set edge: one canonical triple per unordered pair).
+			"co_mention": set("Project"),
+			// Embedding coverage (migration 003): projects carry real prose
+			// (name + description) and now cluster semantically in /cluster.
+			"@metadata": embedding(
+				"query($id: ID){ Project(id: $id) { name description } }",
+				"{{name}}. {{description}}")},
 
 		{"@type": "Class", "@id": "Session", "@key": key,
 			// The session's primary actor (Task 18g: renamed from agent) +
@@ -98,7 +119,12 @@ func SchemaDocs() []map[string]any {
 
 		{"@type": "Class", "@id": "Concept", "@key": key,
 			"label":       "xsd:string",
-			"description": opt("xsd:string")},
+			"description": opt("xsd:string"),
+			// Embedding coverage (migration 003): concepts carry real prose
+			// (label + description) and now cluster semantically in /cluster.
+			"@metadata": embedding(
+				"query($id: ID){ Concept(id: $id) { label description } }",
+				"{{label}}. {{description}}")},
 
 		{"@type": "Class", "@id": "Knowledge", "@key": key,
 			"statement":     "xsd:string",

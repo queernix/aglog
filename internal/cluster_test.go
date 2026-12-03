@@ -46,9 +46,13 @@ func TestClusterKBounds(t *testing.T) {
 
 // TestClusterFixtureCorpus pins the clustering core over the §3.3 fixture
 // corpus with the stubbed vector hits cluster.json commits: k=2 splits the
-// embedded set into its two subject groups ({a1,k1,k2} sacct/parser-elapsed,
-// {a2,a3,a4} csv-export workstream) and leaves every non-embedded node a
-// singleton, with clusters ordered by smallest member id.
+// embedded set into its two subject groups ({a1,k1,k2,sacct} the
+// sacct/parser-elapsed family — the Concept joins its subject — and
+// {a2,a3,a4,xdmod} the csv-export workstream, joined by the usage-analytics
+// Project) and leaves every non-embedded node a singleton, with clusters
+// ordered by smallest member id. This is the migration-003 universe: the
+// corpus's Concept + Project now cluster semantically (they carry vectors)
+// while the four thin types stay singletons.
 func TestClusterFixtureCorpus(t *testing.T) {
 	g := fixtureCorpusGraph(t)
 	nodeIDs := make([]string, 0, len(g.Nodes))
@@ -57,22 +61,22 @@ func TestClusterFixtureCorpus(t *testing.T) {
 	}
 	assignments, clusters := BuildClusterAssignments(nodeIDs, clusterFixtureVectorHits(), 2)
 	want := map[string]string{
-		"Activity/a1":         "C1", // sacct/parser + elapsed-semantics group
-		"Knowledge/k1":        "C1",
+		"Activity/a1":         "C1", // sacct/parser + elapsed-semantics group,
+		"Knowledge/k1":        "C1", // joined by its Concept (003)
 		"Knowledge/k2":        "C1",
+		"Concept/sacct":       "C1",
 		"Activity/a2":         "C2", // csv-export workstream (a3's acceptance
-		"Activity/a3":         "C2", // smoke covered that work)
-		"Activity/a4":         "C2",
+		"Activity/a3":         "C2", // smoke covered that work), joined by its
+		"Activity/a4":         "C2", // Project (003)
+		"Project/xdmod":       "C2",
 		"Actor/hermes":        "C3",
 		"Actor/jamie":         "C4",
 		"Artifact/report-csv": "C5",
-		"Concept/sacct":       "C6",
-		"Project/xdmod":       "C7",
-		"Repository/aglog":    "C8",
-		"Session/s1":          "C9",
-		"Session/s2":          "C10",
+		"Repository/aglog":    "C6",
+		"Session/s1":          "C7",
+		"Session/s2":          "C8",
 	}
-	const wantClusters = 10
+	const wantClusters = 8
 	if clusters != wantClusters {
 		t.Fatalf("clusters = %d, want %d (assignments %v)", clusters, wantClusters, assignments)
 	}
@@ -269,7 +273,14 @@ func waitForVectors(t *testing.T, c *Client, typ string, want, timeoutSecs int) 
 // Skips when the vector stack is unavailable (the live-test pattern).
 func TestClusterBulkVectorEquivalenceLive(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Cluster Equiv"}); err != nil {
+	// Migration 003 widened the embedded set: the corpus project now carries a
+	// vector too, so its prose must be group-aligned (a bare test-label name
+	// embeds to a near-arbitrary vector whose top-k neighbors can bridge
+	// the two subject groups — the exact failure mode the coverage analysis
+	// warns about for identifier-shaped text).
+	if err := CmdSession([]string{"start", "--actor", "hermes",
+		"--project", "Vacuum Bench",
+		"--project-desc", "postgresql vacuum tuning benchmark suite"}); err != nil {
 		t.Fatal(err)
 	}
 	pg := []string{
@@ -433,7 +444,12 @@ func TestClusterBulkVectorEquivalenceLive(t *testing.T) {
 // TestContextSearchPathLive pattern).
 func TestClusterServeLive(t *testing.T) {
 	setupCmdDB(t)
-	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Cluster Live"}); err != nil {
+	// The corpus project must carry group-aligned prose (see the
+	// TestClusterBulkVectorEquivalenceLive note): migration 003 embeds
+	// projects, and a bare label would bridge the subject groups at k=2.
+	if err := CmdSession([]string{"start", "--actor", "hermes",
+		"--project", "Vacuum Ops",
+		"--project-desc", "postgresql vacuum tuning operations"}); err != nil {
 		t.Fatal(err)
 	}
 	pg := []string{

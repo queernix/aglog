@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 // Schema-migration framework (Task 18g). Breaking schema changes go through
@@ -171,8 +172,269 @@ var migration002 = Migration{
 	},
 }
 
+// migration003 is the embedding-coverage expansion (plan Task 21, the
+// analyzed Step-2g follow-up): Concept + Project join Activity/Knowledge as
+// embedded classes — real prose only (Concept label+description, Project
+// name+description). The thin identifier classes (Actor, Session, Artifact,
+// Repository) deliberately stay UNEMBEDDED: names, paths and session ids
+// embed to near-arbitrary vectors that carry no semantic signal and also
+// degrade the PCA basis of the client's 3D projection. Widening the
+// coverage is a NEW migration + a spec §3.2 amendment (pinned by
+// TestSchemaEmbeddingCoverage).
+//
+// The schema step is a document-API PUT of the two class docs (there is no
+// native /api/migration op for class @metadata; a metadata addition is not
+// a breaking change, so the document API accepts it — the
+// ensureMigrationRecordClass precedent). The PUT is a normal schema commit
+// and IS the backfill: per the 12.1 docs ("Re-embedding a type"), a schema
+// commit that adds a type's @metadata.embedding template emits a Changed
+// upsert for every existing document of that type — pre-existing
+// Concepts/Projects re-embed through the ORDINARY commit pipeline, the same
+// vectorlink/ollama path that embeds documents at write time (probed live:
+// ~123 docs in ~2s, no POST /api/index needed — the index trigger would
+// wipe and replay the whole index, far heavier than the schema commit's
+// targeted upserts).
+//
+// Partial-failure discipline (the honest-record rule): the migration
+// record is written only after the backfill VERIFIES against the
+// stored-vector view (the same vectors /cluster reads). A mid-migration
+// embedding-endpoint outage leaves vectors missing, the poll deadline
+// expires and the migration FAILS with the resume instruction — no record,
+// no corruption. Every step is state-checked, so re-running `aglog migrate
+// 003` skips the landed schema commit and continues the poll from wherever
+// the engine's indexer left off (the engine resumes by itself; POST
+// /api/index/<account>/<db> forces a full replay if the index is suspect).
+// This is the simpler honest option over per-doc retry bookkeeping: the
+// engine's own lazy catch-up ("existing documents are indexed on the first
+// search") plus a re-run covers every failure window without aglog
+// tracking per-doc state.
+//
+// Servers WITHOUT the vector stack (TERMINUSDB_INDEXER_BACKEND unset —
+// api:VectorlinkEndpointNotConfigured, probed live): stored vectors cannot
+// exist there at all. The backfill is UNVERIFIABLE rather than failed —
+// the schema change is the substance, the engine indexes existing
+// documents on the first search once a vector stack serves the database,
+// and the migration completes with that residual (the same evidence rule
+// the live tests use to skip). This keeps init ≡ migrate-to-head valid on
+// every stack class: init seeds 003's record unconditionally.
+const migration003Description = "embedding-coverage: @metadata.embedding for Concept (label+description) + Project (name+description); the schema commit re-embeds existing docs via the ordinary vectorlink path, verified against the stored-vector view. Actor/Session/Artifact/Repository deliberately stay unembedded (identifier text → near-arbitrary vectors, PCA-basis damage — see spec §3.2). On servers without the vector stack the index materializes on first search (engine catch-up); POST /api/index forces it."
+
+// embeddingBackfillTimeout bounds the backfill verification poll. The
+// dogfood corpus (~123 Concepts + Projects) verifies in ~2s; the generous
+// bound tolerates slow embedding endpoints on much larger corpora — the
+// CLI is a foreground command, and an endpoint outage must ERROR with the
+// resume instruction, not hang forever.
+const (
+	embeddingBackfillTimeout = 5 * time.Minute
+	embeddingBackfillPoll    = 500 * time.Millisecond
+)
+
+// migration003TemplateClasses is the coverage set: the classes whose
+// canonical class docs carry (or, pre-003, will carry) @metadata.embedding.
+var migration003TemplateClasses = map[string]bool{"Concept": true, "Project": true}
+
+// migration003DryRun simulates 003 client-side: the schema step is a
+// document-API PUT, not a native op, so there is no engine dry-run to ask.
+// The post-migration schema is the current listing with the two class docs
+// replaced by their canonical (SchemaDocs) versions, and the operation
+// counts are the docs that differ (0 on a database already at head). A
+// pure simulation — writes nothing.
+func migration003DryRun(c *Client) (MigrationDryRun, error) {
+	schema, err := c.ListSchema()
+	if err != nil {
+		return MigrationDryRun{}, err
+	}
+	canonical := map[string]map[string]any{}
+	for _, d := range SchemaDocs() {
+		if migration003TemplateClasses[idOf(d)] {
+			canonical[idOf(d)] = d
+		}
+	}
+	post := append([]map[string]any(nil), schema...)
+	changed := 0
+	for i, d := range post {
+		if want, ok := canonical[idOf(d)]; ok {
+			if canonicalDoc(d) != canonicalDoc(want) {
+				changed++
+			}
+			post[i] = want
+		}
+	}
+	return MigrationDryRun{InstanceOperations: 0, SchemaOperations: changed, PostSchema: post}, nil
+}
+
+// applyEmbeddingTemplates lands 003's schema commit: the Concept/Project
+// class docs PUT with their @metadata.embedding blocks — state-checked, so
+// a resumed run (or a database already at head) skips it.
+func applyEmbeddingTemplates(c *Client) error {
+	schema, err := c.ListSchema()
+	if err != nil {
+		return err
+	}
+	current := map[string]map[string]any{}
+	for _, d := range schema {
+		if migration003TemplateClasses[idOf(d)] {
+			current[idOf(d)] = d
+		}
+	}
+	var stale []map[string]any
+	for _, d := range SchemaDocs() {
+		id := idOf(d)
+		if !migration003TemplateClasses[id] {
+			continue
+		}
+		cur, ok := current[id]
+		if !ok {
+			return fmt.Errorf("migration 003: %s class not found in the schema", id)
+		}
+		if canonicalDoc(cur) != canonicalDoc(d) {
+			stale = append(stale, d)
+		}
+	}
+	return c.putSchemaClassDocs(stale, "migration 003 embedding-coverage (schema: Concept/Project @metadata.embedding)")
+}
+
+// verifyEmbeddingBackfill polls the STORED-vector view (the exact vectors
+// /cluster and /api/search serve) until every existing Concept/Project
+// document carries a vector — the gate the migration record waits for.
+// Zero-doc types are trivially complete (no poll). Error discipline:
+//   - ErrNotIndexed: transient catch-up — keep polling inside the deadline;
+//   - ErrVectorlinkNotConfigured: no vector stack on this server — the
+//     backfill is unverifiable, complete with the documented residual;
+//   - deadline exceeded: the embedding endpoint is down or too slow —
+//     error with the resume instruction (see migration003).
+func verifyEmbeddingBackfill(c *Client) error {
+	deadline := time.Now().Add(embeddingBackfillTimeout)
+	for {
+		missingTotal := 0
+		for typ := range migration003TemplateClasses {
+			var ids []string
+			switch typ {
+			case "Concept":
+				docs, err := c.Concepts()
+				if err != nil {
+					return err
+				}
+				for _, d := range docs {
+					ids = append(ids, d.ID())
+				}
+			case "Project":
+				docs, err := c.Projects()
+				if err != nil {
+					return err
+				}
+				for _, d := range docs {
+					ids = append(ids, d.ID())
+				}
+			}
+			if len(ids) == 0 {
+				continue // nothing to backfill for this type
+			}
+			vecs, err := c.Embeddings(typ)
+			if err != nil {
+				if errors.Is(err, ErrVectorlinkNotConfigured) {
+					return nil // documented residual: no vector stack on this server
+				}
+				if errors.Is(err, ErrNotIndexed) && time.Now().Before(deadline) {
+					missingTotal += len(ids) // index still catching up
+					continue
+				}
+				return err
+			}
+			for _, id := range ids {
+				if len(vecs[id]) == 0 {
+					missingTotal++
+				}
+			}
+		}
+		if missingTotal == 0 {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("migration 003: embedding backfill incomplete after %s (%d Concept/Project docs without stored vectors) — the embedding endpoint may be down; re-run aglog migrate 003 to resume (or POST /api/index/%s/%s to force a full reindex)",
+				embeddingBackfillTimeout, missingTotal, c.cfg.Account, c.cfg.DB)
+		}
+		time.Sleep(embeddingBackfillPoll)
+	}
+}
+
+var migration003 = Migration{
+	ID:          "003",
+	Description: migration003Description,
+	DryRun:      migration003DryRun,
+	Apply: func(c *Client) error {
+		// Step 1: the schema commit — the backfill rides it (the engine
+		// re-embeds every existing doc of a type whose template lands).
+		if err := applyEmbeddingTemplates(c); err != nil {
+			return err
+		}
+		// Step 2: backfill verification — the honest-record gate.
+		if err := verifyEmbeddingBackfill(c); err != nil {
+			return err
+		}
+		// Step 3: the record — written only after the gate passed.
+		return writeMigrationRecord(c, "003", migration003Description)
+	},
+}
+
+// migrationOps004 is migration 004's native schema operation: the
+// Project.co_mention Set (rc3 Set properties are optional-on-insert, so
+// this is pure weakening — the dry-run reports zero instance operations,
+// exactly the migration002 shape).
+var migrationOps004 = []map[string]any{
+	{"@type": "CreateClassProperty", "class": "Project", "property": "co_mention",
+		"type": map[string]any{"@type": "Set", "@class": "Project"}},
+}
+
+// migration004 project-co-mention adds the Project↔Project provenance
+// edge to the schema. The DERIVATION is write-time (the writeBatch flush,
+// comention.go: one write mentioning 2+ existing projects derives the
+// canonical pair edges in the same command); the HISTORICAL and
+// late-project windows are closed by the re-runnable data backfill
+// `aglog backfill-comentions` — a data step that must keep re-running as
+// projects appear, so it deliberately does NOT ride this one-shot
+// append-only migration (re-apply after success is refused by design).
+// The schema step is state-checked, never history-checked: a database
+// that already carries the property (003's canonical class-doc PUT may
+// have brought it along) skips the native op and only writes the record.
+const migration004Description = "project-co-mention: Project.co_mention Set<Project> — the schema edge for the Project↔Project provenance derived when one write mentions 2+ existing projects (write time, same command as the mention fan-out); historical and late-project windows are closed by the re-runnable data backfill `aglog backfill-comentions`"
+
+var migration004 = Migration{
+	ID:          "004",
+	Description: migration004Description,
+	DryRun: func(c *Client) (MigrationDryRun, error) {
+		return c.MigrationDryRun(migrationOps004)
+	},
+	Apply: func(c *Client) error {
+		// Step 1: the native schema op — skipped when Project.co_mention
+		// is already in the schema (the resume rule; also the state-based
+		// skip when 003's canonical class-doc PUT carried it).
+		schema, err := c.ListSchema()
+		if err != nil {
+			return err
+		}
+		var project map[string]any
+		for _, d := range schema {
+			if typeOf(d) == "Class" && idOf(d) == "Project" {
+				project = d
+			}
+		}
+		if project == nil {
+			return errors.New("migration 004: Project class not found")
+		}
+		if _, ok := project["co_mention"]; !ok {
+			if err := c.ApplyMigration(migrationOps004, "aglog",
+				"migration 004 project-co-mention (schema: Project.co_mention Set<Project>)"); err != nil {
+				return err
+			}
+		}
+		// Step 2: the record.
+		return writeMigrationRecord(c, "004", migration004Description)
+	},
+}
+
 // migrations is the ordered, append-only registry.
-var migrations = []Migration{migration001, migration002}
+var migrations = []Migration{migration001, migration002, migration003, migration004}
 
 // migrationByID resolves one registry entry.
 func migrationByID(id string) (Migration, bool) {

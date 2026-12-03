@@ -200,6 +200,31 @@ func (c *Client) ApplySchema(docs []map[string]any) error {
 	return nil
 }
 
+// putSchemaClassDocs replaces existing schema class documents in ONE commit
+// (full-replacement PUT — the ApplySchema update path) with the caller's
+// commit message. PUT 404s on missing docs, so callers state-check first
+// (migration 003: the commit message is the migration's provenance in the
+// commit log, and the schema commit itself is the embedding backfill —
+// see migration003).
+func (c *Client) putSchemaClassDocs(docs []map[string]any, message string) error {
+	if len(docs) == 0 {
+		return nil
+	}
+	params := url.Values{
+		"graph_type": {"schema"},
+		"author":     {"aglog"},
+		"message":    {message},
+	}
+	data, status, err := c.do("PUT", c.docPath(), params, docs)
+	if err != nil {
+		return err
+	}
+	if status < 200 || status >= 300 {
+		return apiErr("put schema class docs", status, data)
+	}
+	return nil
+}
+
 // Post inserts instance documents and returns the created ids.
 func (c *Client) Post(docs []map[string]any, author, message string, overwrite bool) ([]string, error) {
 	params := url.Values{"author": {author}, "message": {message}}
@@ -799,6 +824,9 @@ func (c *Client) Embeddings(docType string) (map[string][]float64, error) {
 		if isSearchNotIndexed(data) {
 			return nil, fmt.Errorf("embeddings: %w: HTTP %d: %s", ErrNotIndexed, status, truncate(string(data), 200))
 		}
+		if isVectorlinkNotConfigured(data) {
+			return nil, fmt.Errorf("embeddings: %w: HTTP %d: %s", ErrVectorlinkNotConfigured, status, truncate(string(data), 200))
+		}
 		return nil, apiErr("embeddings", status, data)
 	}
 	var e struct {
@@ -815,6 +843,28 @@ func (c *Client) Embeddings(docType string) (map[string][]float64, error) {
 // has not caught up — callers poll, they do not give up. Structural check
 // on the api:error @type field, never message text.
 var ErrNotIndexed = errors.New("data product not indexed yet (indexing in progress)")
+
+// ErrVectorlinkNotConfigured marks the server-class answer (HTTP 400,
+// api:VectorlinkEndpointNotConfigured, probed live on a backend=none
+// container): this TerminusDB runs WITHOUT the vector stack, so stored
+// vectors cannot exist on it at all — neither polling nor failing helps;
+// callers complete with the documented residual (the engine indexes
+// existing documents on first search once a vector stack serves the DB).
+var ErrVectorlinkNotConfigured = errors.New("vectorlink endpoint is not configured (server runs without the vector stack)")
+
+// isVectorlinkNotConfigured reports whether an error body is the
+// backend=none answer. Parsed structurally, not by message text.
+func isVectorlinkNotConfigured(data []byte) bool {
+	var e struct {
+		Error struct {
+			Type string `json:"@type"`
+		} `json:"api:error"`
+	}
+	if err := json.Unmarshal(data, &e); err != nil {
+		return false
+	}
+	return e.Error.Type == "api:VectorlinkEndpointNotConfigured"
+}
 
 // isSearchNotIndexed reports whether an error body is the documented
 // indexing-in-progress answer. Parsed structurally, not by message text.

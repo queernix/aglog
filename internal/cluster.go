@@ -2,11 +2,13 @@ package internal
 
 // Semantic clustering over the vector index (Desktop API GET /cluster —
 // spec §3.2, plan Task 21 M2.5b): the server-side half of the client's
-// "Semantic" grouping mode. For every embedded node (Activity and Knowledge
-// — the schema classes carrying @metadata.embedding), the server queries
-// the vector index for the node's k nearest neighbors in the same embedding
-// space the context search uses, builds an undirected kNN graph, and
-// clusters are its connected components.
+// "Semantic" grouping mode. For every embedded node (Activity, Knowledge,
+// Concept and Project — the schema classes carrying @metadata.embedding;
+// migration 003 widened the coverage from Activity/Knowledge to include
+// the two prose types), the server queries the vector index for the node's
+// k nearest neighbors in the same embedding space the context search
+// uses, builds an undirected kNN graph, and clusters are its connected
+// components.
 //
 // Determinism is a first-class contract (fixture regens must be
 // byte-stable): neighbor selection ranks by vector distance with ties
@@ -78,10 +80,12 @@ func clusterK(r *http.Request) int {
 // embedded node the top-k neighbors are selected by distance with ties
 // broken by id (ascending), self dropped; each selection is an undirected
 // edge, and clusters are the connected components. Every node outside a
-// component — the six non-embedded types, plus embedded docs with no hits
-// (index catch-up lag) — forms its own singleton cluster. Cluster ids
-// C1, C2, … are assigned with components ordered by their smallest member
-// id, so the output depends only on the input SETS, never their order.
+// component — the four non-embedded types (Actor, Session, Artifact,
+// Repository: deliberately unembedded, migration 003's accepted coverage
+// analysis), plus embedded docs with no hits (index catch-up lag) — forms
+// its own singleton cluster. Cluster ids C1, C2, … are assigned with
+// components ordered by their smallest member id, so the output depends
+// only on the input SETS, never their order.
 func BuildClusterAssignments(nodes []string, hits map[string][]clusterNeighbor, k int) (map[string]string, int) {
 	// Union-find over the universe. Only edges whose both endpoints are in
 	// the universe are used — a hit for a node the graph doesn't carry
@@ -162,10 +166,11 @@ func BuildClusterAssignments(nodes []string, hits map[string][]clusterNeighbor, 
 
 // FetchClusters computes GET /cluster against the live database: the node
 // universe from /graph (every node id gets an assignment), the embedded set
-// from the Activity/Knowledge lists, and the neighbor graph from the STORED
-// embedding vectors fetched in bulk (two plugin calls) with cosine distances
-// computed locally — O(n²) over 768-float vectors, milliseconds at desktop
-// scale.
+// from the four prose-class lists (Activity, Knowledge, Concept, Project —
+// the schema's @metadata.embedding coverage, migration 003), and the
+// neighbor graph from the STORED embedding vectors fetched in bulk (four
+// plugin calls) with cosine distances computed locally — O(n²) over
+// 768-float vectors, milliseconds at desktop scale.
 //
 // Equivalence with the per-node search path this replaced is pinned live
 // (TestClusterBulkVectorEquivalenceLive): /api/search's vector mode reports
@@ -190,22 +195,36 @@ func FetchClusters(c *Client, k int, now time.Time) (ClusterJSON, error) {
 	if err != nil {
 		return ClusterJSON{}, err
 	}
-	ids := make([]string, 0, len(activities)+len(knowledge))
+	concepts, err := c.Concepts()
+	if err != nil {
+		return ClusterJSON{}, err
+	}
+	projects, err := c.Projects()
+	if err != nil {
+		return ClusterJSON{}, err
+	}
+	ids := make([]string, 0, len(activities)+len(knowledge)+len(concepts)+len(projects))
 	for _, a := range activities {
 		ids = append(ids, a.ID())
 	}
 	for _, kn := range knowledge {
 		ids = append(ids, kn.ID())
 	}
+	for _, cp := range concepts {
+		ids = append(ids, cp.ID())
+	}
+	for _, p := range projects {
+		ids = append(ids, p.ID())
+	}
 	sort.Strings(ids) // deterministic pass order
 
 	// The stored vectors — the same embeddings the index serves searches
-	// from — fetched in two bulk calls instead of one embed-backed search
+	// from — fetched in four bulk calls instead of one embed-backed search
 	// per node. Vectors for docs outside the embedded set are ignored by
 	// construction (hits are only built between `ids` members).
 	vecs := map[string][]float64{}
 	if len(ids) > 0 {
-		for _, typ := range []string{"Activity", "Knowledge"} {
+		for _, typ := range []string{"Activity", "Knowledge", "Concept", "Project"} {
 			v, err := c.Embeddings(typ)
 			if err != nil {
 				return ClusterJSON{}, err
