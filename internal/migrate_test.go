@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // --- legacy schema fixture -------------------------------------------------
@@ -136,9 +137,10 @@ func legacyTestDB(t *testing.T) *Client {
 
 // --- registry (pure) --------------------------------------------------------
 
+// TestMigrationsOrdered pins the registry: ordered, append-only, complete.
 func TestMigrationsOrdered(t *testing.T) {
-	if len(migrations) < 2 {
-		t.Fatalf("registry must carry migrations 001 and 002, got %d", len(migrations))
+	if len(migrations) < 4 {
+		t.Fatalf("registry must carry migrations 001–004, got %d", len(migrations))
 	}
 	for i, m := range migrations {
 		if m.ID == "" || m.Description == "" || m.DryRun == nil || m.Apply == nil {
@@ -148,8 +150,9 @@ func TestMigrationsOrdered(t *testing.T) {
 			t.Fatalf("registry out of order: %s before %s", migrations[i-1].ID, m.ID)
 		}
 	}
-	if migrations[0].ID != "001" || migrations[1].ID != "002" {
-		t.Fatalf("want [001 002], got [%s %s]", migrations[0].ID, migrations[1].ID)
+	if migrations[0].ID != "001" || migrations[1].ID != "002" || migrations[2].ID != "003" || migrations[3].ID != "004" {
+		t.Fatalf("want [001 002 003 004], got [%s %s %s %s]",
+			migrations[0].ID, migrations[1].ID, migrations[2].ID, migrations[3].ID)
 	}
 	if _, ok := migrationByID("001"); !ok {
 		t.Fatal("migrationByID(001) not found")
@@ -545,6 +548,300 @@ func TestMigration002Apply(t *testing.T) {
 	}
 }
 
+// --- migration 003 (live) ----------------------------------------------------
+
+// TestSchemaEmbeddingCoverage (migration 003, pure) pins the embedding
+// coverage decision in the canonical schema: Concept (label + description)
+// and Project (name + description) join Activity and Knowledge as the
+// classes carrying an @metadata.embedding block — real prose, the same
+// "<primary>. <detail>" template family — while the thin identifier types
+// (Actor, Session, Artifact, Repository) deliberately carry NO block.
+// Rationale (the accepted 3D-design analysis): paths and identifiers embed
+// to near-arbitrary vectors that carry no semantic signal and degrade the
+// PCA basis of the client's 3D projection. This test exists so nobody
+// "fixes" the coverage later without reading that rationale — widening it
+// is a new migration + a spec §3.2 amendment, not a one-line change.
+func TestSchemaEmbeddingCoverage(t *testing.T) {
+	docs := SchemaDocs()
+	want := map[string][2]string{
+		"Activity":  {"query($id: ID){ Activity(id: $id) { summary detail } }", "{{summary}}. {{detail}}"},
+		"Knowledge": {"query($id: ID){ Knowledge(id: $id) { statement detail } }", "{{statement}}. {{detail}}"},
+		"Concept":   {"query($id: ID){ Concept(id: $id) { label description } }", "{{label}}. {{description}}"},
+		"Project":   {"query($id: ID){ Project(id: $id) { name description } }", "{{name}}. {{description}}"},
+	}
+	for id, wt := range want {
+		class := findClass(t, docs, id)
+		meta, ok := class["@metadata"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s must carry @metadata.embedding (migration 003): %v", id, class)
+		}
+		emb, ok := meta["embedding"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s @metadata must carry the embedding block: %v", id, meta)
+		}
+		if emb["query"] != wt[0] || emb["template"] != wt[1] {
+			t.Fatalf("%s embedding block = %v, want query %q template %q", id, emb, wt[0], wt[1])
+		}
+	}
+	// The deliberate exclusions — the thin types carry NO embedding block.
+	for _, id := range []string{"Actor", "Session", "Artifact", "Repository"} {
+		class := findClass(t, docs, id)
+		if _, ok := class["@metadata"]; ok {
+			t.Fatalf("%s must stay unembedded (identifier text → near-arbitrary vectors; "+
+				"see the migration 003 rationale in spec §3.2): %v", id, class["@metadata"])
+		}
+	}
+}
+
+// migration003SeedDB builds a throwaway DB on the pre-18g schema with a
+// two-subject-group corpus — the backfill target 003 must embed: 2 Concepts
+// and 1 Project seeded PRE-migration, plus 6 Activities in two clearly
+// distinct subject groups (the TestClusterServeLive texts, proven to split).
+// Returns the client and the activity summaries per group.
+func migration003SeedDB(t *testing.T) (*Client, []string, []string) {
+	t.Helper()
+	c := testClient(t)
+	if err := c.CreateDB("aglog migration 003", "embedding-coverage corpus"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ApplySchema(legacySchemaDocs()); err != nil {
+		t.Fatal(err)
+	}
+	pg := []string{
+		"tuned postgresql autovacuum thresholds on the reports database",
+		"rebalanced postgresql vacuum workers to cut table bloat",
+		"documented postgresql vacuum tuning parameters for the ops runbook",
+	}
+	tsx := []string{
+		"refactored the react dashboard components to typescript strict mode",
+		"migrated react class components to typescript hooks",
+		"added typescript generics to the react form widgets",
+	}
+	docs := []map[string]any{
+		{"@type": "Agent", "@id": "Agent/hermes", "name": "hermes"},
+		{"@type": "Project", "@id": "Project/pg-bench", "name": "pg-bench",
+			"description": "postgresql vacuum tuning benchmark suite"},
+		{"@type": "Concept", "@id": "Concept/pg-vacuum", "label": "postgresql vacuum tuning",
+			"description": "autovacuum thresholds for the reports database"},
+		{"@type": "Concept", "@id": "Concept/tsx-refactor", "label": "react typescript refactor",
+			"description": "dashboard components migrated to strict mode"},
+		{"@type": "Session", "@id": "Session/s1", "agent": "Agent/hermes",
+			"project": "Project/pg-bench", "started_at": "2026-12-03T09:00:00Z"},
+	}
+	for i, s := range append(append([]string{}, pg...), tsx...) {
+		docs = append(docs, map[string]any{"@type": "Activity",
+			"@id": fmt.Sprintf("Activity/g%d", i), "kind": "implement", "summary": s,
+			"at": "2026-12-03T10:00:00Z", "session": "Session/s1",
+			"mentions": []any{}, "produced": []any{}})
+	}
+	if _, err := c.Post(docs, "tester", "migration 003 corpus", false); err != nil {
+		t.Fatal(err)
+	}
+	return c, pg, tsx
+}
+
+// TestMigration003ApplyBackfill (live, red-first) is the coverage
+// migration's acceptance: seeded pre-migration Concepts/Projects have NO
+// stored vectors; after 003 applies in registry order the templates land in
+// the schema, every pre-existing Concept/Project doc carries a vector (the
+// schema commit's own re-embed — the same write-time vectorlink path, probed
+// live), /cluster groups them with their subject families, and a Session
+// created post-migration still has NO vector (the deliberate exclusion).
+// The second apply is a state-checked no-op (the resume rule).
+func TestMigration003ApplyBackfill(t *testing.T) {
+	c, _, _ := migration003SeedDB(t)
+	for _, id := range []string{"001", "002"} {
+		m, ok := migrationByID(id)
+		if !ok {
+			t.Fatalf("migration %s not found", id)
+		}
+		if err := m.Apply(c); err != nil {
+			t.Fatalf("migrate %s: %v", id, err)
+		}
+	}
+
+	// Pre-003 evidence: the stored-vector view (the one /cluster reads) has
+	// no Concept/Project vectors. The activities embedded at commit time
+	// (their template predates 003), the concepts/projects did not.
+	if v, err := c.Embeddings("Concept"); err == nil && len(v) != 0 {
+		t.Fatalf("concepts must be unembedded before 003, found %d vectors", len(v))
+	}
+	if v, err := c.Embeddings("Project"); err == nil && len(v) != 0 {
+		t.Fatalf("projects must be unembedded before 003, found %d vectors", len(v))
+	}
+
+	m, ok := migrationByID("003")
+	if !ok {
+		t.Fatal("migrationByID(003) not found")
+	}
+	if err := m.Apply(c); err != nil {
+		t.Fatal(err)
+	}
+
+	// The schema carries the templates (the canonical docs, verbatim).
+	schema, err := c.ListSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"Concept", "Project"} {
+		class := findClass(t, schema, id)
+		meta, ok := class["@metadata"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s class doc lacks @metadata.embedding after 003: %v", id, class)
+		}
+		if _, ok := meta["embedding"].(map[string]any); !ok {
+			t.Fatalf("%s @metadata lacks the embedding block: %v", id, meta)
+		}
+	}
+
+	// The backfill: every pre-existing Concept/Project doc carries a stored
+	// vector. Skips on a stack without the vector machinery (the residual
+	// path is documented in migration 003's description).
+	waitForVectors(t, c, "Concept", 2, 60)
+	waitForVectors(t, c, "Project", 1, 60)
+
+	// /cluster picks them up: the concepts and the project cluster with
+	// their subject families, not as singletons.
+	resp, err := FetchClusters(c, 2, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clusterOf := func(id string) string {
+		cid, ok := resp.Assignments[id]
+		if !ok {
+			t.Fatalf("node %s missing from the /cluster universe", id)
+		}
+		return cid
+	}
+	// The seeded activities are the group anchors (ids Activity/g0..g5 in
+	// seed order: g0-g2 the pg group, g3-g5 the tsx group).
+	if clusterOf("Concept/pg-vacuum") != clusterOf("Activity/g0") {
+		t.Errorf("the pg concept must cluster with the pg workstream: %s vs %s",
+			clusterOf("Concept/pg-vacuum"), clusterOf("Activity/g0"))
+	}
+	if clusterOf("Concept/tsx-refactor") != clusterOf("Activity/g3") {
+		t.Errorf("the tsx concept must cluster with the tsx workstream: %s vs %s",
+			clusterOf("Concept/tsx-refactor"), clusterOf("Activity/g3"))
+	}
+	if clusterOf("Concept/pg-vacuum") == clusterOf("Concept/tsx-refactor") {
+		t.Errorf("the two subject families must not merge: %s", clusterOf("Concept/pg-vacuum"))
+	}
+	if clusterOf("Project/pg-bench") != clusterOf("Activity/g0") {
+		t.Errorf("the pg project must cluster with the pg workstream: %s vs %s",
+			clusterOf("Project/pg-bench"), clusterOf("Activity/g0"))
+	}
+
+	// The deliberate exclusion, live: a Session created POST-migration gets
+	// NO vector — the class carries no embedding template, so the commit
+	// pipeline embeds nothing for it (pinned in TestSchemaEmbeddingCoverage
+	// at the schema level; this is the /cluster-visible half).
+	if _, err := c.Post([]map[string]any{{"@type": "Session", "@id": "Session/post003",
+		"actor": "Actor/hermes", "project": "Project/pg-bench",
+		"started_at": "2026-12-03T12:00:00Z"}}, "tester", "post-003 session", false); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := c.Embeddings("Session"); err == nil {
+		for id := range v {
+			if strings.HasPrefix(id, "Session/post003") {
+				t.Fatalf("Session/post003 must NOT carry a vector (the thin-type exclusion): %d dims", len(v[id]))
+			}
+		}
+	}
+
+	// The record, and the resume rule: a second apply is a no-op.
+	recs, err := AppliedMigrations(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !recs["003"] {
+		t.Fatalf("MigrationRecord/003 not written: %v", recs)
+	}
+	if err := m.Apply(c); err != nil {
+		t.Fatalf("re-apply after full success must be a state-checked no-op, got: %v", err)
+	}
+	recs2, _ := AppliedMigrations(c)
+	if len(recs2) != len(recs) {
+		t.Fatalf("no-op re-apply changed the records: %v -> %v", recs, recs2)
+	}
+	v1, err := c.Embeddings("Concept")
+	if err != nil {
+		t.Skipf("vector stack required for the re-apply vector check (%v)", err)
+	}
+	if len(v1) != 2 {
+		t.Fatalf("no-op re-apply changed the concept vectors: %d", len(v1))
+	}
+}
+
+// TestMigration003DryRunSchema (live) pins the rehearsal gate: 003's dry-run
+// is a client-side simulation (the schema step is a document-API PUT, not a
+// native /api/migration op — there is no engine op for class @metadata), so
+// it reports the two pending class-doc changes, zero instance operations,
+// and the COMPLETE post-migration schema — which must equal SchemaDocs()
+// (the init ≡ migrate-to-head input). On a database already at head the
+// same dry-run reports zero pending changes. Writes nothing either way.
+func TestMigration003DryRunSchema(t *testing.T) {
+	// A post-002 database: 003 is pending.
+	c, _, _ := migration003SeedDB(t)
+	for _, id := range []string{"001", "002"} {
+		m, _ := migrationByID(id)
+		if err := m.Apply(c); err != nil {
+			t.Fatalf("migrate %s: %v", id, err)
+		}
+	}
+	m, ok := migrationByID("003")
+	if !ok {
+		t.Fatal("migrationByID(003) not found")
+	}
+	dry, err := m.DryRun(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dry.InstanceOperations != 0 {
+		t.Fatalf("003 transforms no instances: instance_operations = %d", dry.InstanceOperations)
+	}
+	if dry.SchemaOperations != 2 {
+		t.Fatalf("schema_operations = %d, want 2 (the Concept + Project class docs)", dry.SchemaOperations)
+	}
+	if !schemaDocsEqual(dry.PostSchema, SchemaDocs()) {
+		t.Fatalf("post-003 schema != SchemaDocs():\nsimulated: %s\nexpected:  %s",
+			canonicalDocs(dry.PostSchema), canonicalDocs(SchemaDocs()))
+	}
+	// Dry-run wrote nothing: the live schema still lacks the templates and
+	// no record landed.
+	schema, err := c.ListSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := findClass(t, schema, "Concept")["@metadata"]; ok {
+		t.Fatal("dry-run must not PUT the class docs")
+	}
+	recs, err := AppliedMigrations(c)
+	if err != nil || len(recs) != 2 {
+		t.Fatalf("dry-run must write no records: %v %v", recs, err)
+	}
+
+	// A database at head (fresh init): nothing pending.
+	dbHead := fmt.Sprintf("aglog_mig003_head_%d", timeNowNanos())
+	t.Setenv("AGLOG_DB", dbHead)
+	cHead := NewClient(LoadConfig())
+	_ = cHead.DeleteDB()
+	t.Cleanup(func() { _ = cHead.DeleteDB() })
+	if err := CmdInit(nil); err != nil {
+		t.Fatal(err)
+	}
+	dry, err = m.DryRun(cHead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dry.SchemaOperations != 0 || dry.InstanceOperations != 0 {
+		t.Fatalf("at head the dry-run must report nothing pending, got %+d/%+d",
+			dry.SchemaOperations, dry.InstanceOperations)
+	}
+	if !schemaDocsEqual(dry.PostSchema, SchemaDocs()) {
+		t.Fatal("dry-run at head must report the canonical schema")
+	}
+}
+
 // --- init ≡ migrate-to-head invariant (live) -----------------------------------
 
 func TestInitEqualsMigrateToHead(t *testing.T) {
@@ -680,7 +977,7 @@ func TestCmdMigrateListAndDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Both registry entries pending on a legacy DB.
+	// All registry entries pending on a legacy DB.
 	recs, err := AppliedMigrations(c)
 	if err != nil || len(recs) != 0 {
 		t.Fatalf("legacy DB must have no records: %v %v", recs, err)
@@ -697,9 +994,12 @@ func TestCmdMigrateListAndDispatch(t *testing.T) {
 	if err := CmdMigrate([]string{"002"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := CmdMigrate([]string{"003"}); err != nil {
+		t.Fatal(err)
+	}
 	recs, err = AppliedMigrations(c)
-	if err != nil || len(recs) != 2 {
-		t.Fatalf("both migrations applied: %v %v", recs, err)
+	if err != nil || len(recs) != 3 {
+		t.Fatalf("all three migrations applied: %v %v", recs, err)
 	}
 }
 
@@ -708,7 +1008,9 @@ func TestCmdMigrateListAndDispatch(t *testing.T) {
 // not yet applied — applying 002 on an unmigrated DB used to surface the
 // engine's raw api:SchemaCheckFailure ('not_a_class_or_base_type Actor')
 // instead. The refusal names the first pending predecessor and writes
-// nothing; in-order application still succeeds end to end.
+// nothing; in-order application still succeeds end to end. Migration 003
+// extends the pin: the newest entry refuses identically (the registry is
+// ordered, not just pairwise).
 func TestCmdMigrateEnforcesRegistryOrder(t *testing.T) {
 	db := fmt.Sprintf("aglog_migrate_order_%d", timeNowNanos())
 	t.Setenv("AGLOG_DB", db)
@@ -722,16 +1024,18 @@ func TestCmdMigrateEnforcesRegistryOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := CmdMigrate([]string{"002"})
-	if err == nil {
-		t.Fatal("applying 002 on an unmigrated DB must refuse")
-	}
-	if !strings.Contains(err.Error(), "apply migration 001 first") {
-		t.Fatalf("the refusal must name the first pending predecessor, got: %v", err)
-	}
-	if strings.Contains(err.Error(), "SchemaCheckFailure") ||
-		strings.Contains(err.Error(), "not_a_class_or_base_type") {
-		t.Fatalf("the refusal must be intent, not a raw engine error: %v", err)
+	for _, id := range []string{"002", "003"} {
+		err := CmdMigrate([]string{id})
+		if err == nil {
+			t.Fatalf("applying %s on an unmigrated DB must refuse", id)
+		}
+		if !strings.Contains(err.Error(), "apply migration 001 first") {
+			t.Fatalf("the refusal for %s must name the first pending predecessor, got: %v", id, err)
+		}
+		if strings.Contains(err.Error(), "SchemaCheckFailure") ||
+			strings.Contains(err.Error(), "not_a_class_or_base_type") {
+			t.Fatalf("the refusal must be intent, not a raw engine error: %v", err)
+		}
 	}
 
 	// The refusal wrote nothing: no records, schema untouched.
@@ -747,17 +1051,20 @@ func TestCmdMigrateEnforcesRegistryOrder(t *testing.T) {
 	if _, ok := act["actors"]; ok {
 		t.Fatalf("refusal must not touch the schema: %v", act["actors"])
 	}
+	con := findClass(t, schema, "Concept")
+	if _, ok := con["@metadata"]; ok {
+		t.Fatalf("refusal must not touch the schema: %v", con["@metadata"])
+	}
 
 	// In-order application still succeeds end to end.
-	if err := CmdMigrate([]string{"001"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := CmdMigrate([]string{"002"}); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"001", "002", "003"} {
+		if err := CmdMigrate([]string{id}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	recs, err = AppliedMigrations(c)
-	if err != nil || len(recs) != 2 {
-		t.Fatalf("in-order apply must land both records: %v %v", recs, err)
+	if err != nil || len(recs) != 3 {
+		t.Fatalf("in-order apply must land all three records: %v %v", recs, err)
 	}
 }
 

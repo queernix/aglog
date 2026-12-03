@@ -174,7 +174,7 @@ func TestSentinelErrors(t *testing.T) {
 	if !errors.Is(err, ErrPredicateNotAllowed) {
 		t.Fatal("unknown-predicate error must match ErrPredicateNotAllowed")
 	}
-	want := `unknown predicate "hates" (allowed: about, actor, actors, discovered_in, mentions, parent, part_of, produced, project, related_to, repositories, repository, session, supersedes)`
+	want := `unknown predicate "hates" (allowed: about, actor, actors, co_mention, discovered_in, mentions, parent, part_of, produced, project, related_to, repositories, repository, session, supersedes)`
 	if err.Error() != want {
 		t.Fatalf("message text must stay stable (fixture contract):\n got %q\nwant %q", err.Error(), want)
 	}
@@ -504,6 +504,14 @@ func fixtureCorpusGraph(t *testing.T) GraphJSON {
 // boundary tie (a4 and k2 both at 0.60) so the fixture pins the stable
 // id-order tie-break; the input order is scrambled to prove selection is
 // order-independent.
+//
+// Migration 003 (embedding coverage) grows the embedded set: Concept/sacct
+// and Project/xdmod now carry vectors and cluster semantically instead of
+// as singletons. The concept joins the sacct/elapsed family (its prose IS
+// that family's subject); the project — a usage-analytics portal — joins the
+// csv-export-of-usage workstream. The kNN graph is undirected, so the two
+// new nodes' own selections are what merge them; the six M2.5b lists keep
+// their distances (and the pinned tie-break) unchanged.
 func clusterFixtureVectorHits() map[string][]clusterNeighbor {
 	return map[string][]clusterNeighbor{
 		"Activity/a1": {
@@ -529,6 +537,14 @@ func clusterFixtureVectorHits() map[string][]clusterNeighbor {
 		"Knowledge/k2": {
 			{"Activity/a2", 0.83}, {"Knowledge/k1", 0.35}, {"Activity/a3", 0.86},
 			{"Knowledge/k2", 0.0}, {"Activity/a1", 0.66}, {"Activity/a4", 0.84},
+		},
+		"Concept/sacct": {
+			{"Concept/sacct", 0.0}, {"Knowledge/k1", 0.30}, {"Project/xdmod", 0.80},
+			{"Knowledge/k2", 0.38}, {"Activity/a1", 0.50}, {"Activity/a4", 0.88},
+		},
+		"Project/xdmod": {
+			{"Activity/a2", 0.45}, {"Project/xdmod", 0.0}, {"Activity/a3", 0.58},
+			{"Activity/a4", 0.66}, {"Concept/sacct", 0.85}, {"Knowledge/k1", 0.90},
 		},
 	}
 }
@@ -621,8 +637,9 @@ func writeFixturesTo(t *testing.T, dir string) {
 	// clusterFixtureVectorHits mirrors the /api/search vector responses for
 	// each document's own embedded text. k=2 (not the default 5) so the
 	// fixture pins a meaningful multi-cluster split plus the boundary
-	// tie-break; on 6 embedded nodes the default k would collapse the whole
-	// set into one component.
+	// tie-break; on 8 embedded nodes (Activity, Knowledge, Concept, Project
+	// — migration 003 widened the coverage) the default k would collapse the
+	// whole set into one component.
 	nodeIDs := make([]string, 0, len(g.Nodes))
 	for _, n := range g.Nodes {
 		nodeIDs = append(nodeIDs, n.ID)
