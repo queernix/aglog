@@ -66,9 +66,10 @@ var eventRefFields = map[string][]refField{
 // refDocRefFields maps each REFERENCED-document class to the document
 // references it carries itself, so a referenced document's own
 // dependencies land in the same batch (Project.repositories → Repository,
-// Artifact.repository → Repository).
+// Artifact.repository → Repository, Project.co_mention → the co-mentioned
+// Project — migration 004's derived edge replays with its endpoints).
 var refDocRefFields = map[string][]refField{
-	"Project":  {{"repositories", true}},
+	"Project":  {{"repositories", true}, {"co_mention", true}},
 	"Artifact": {{"repository", false}},
 }
 

@@ -20,6 +20,8 @@ Usage:
             [--actor name[:type]] (repeatable)
   aglog know "statement" [--about a,b] [--detail F|-] [--supersedes id] [--in id]
   aglog link <subject-id> <predicate> <object-id>
+  aglog backfill-comentions [--dry-run]           re-derive Project↔Project co_mention edges
+                                                 from historical mentions (idempotent)
   aglog context "query" [--count N]
   aglog review [--days N]
   aglog workstream [--project P] [--days N]
@@ -51,6 +53,8 @@ func main() {
 		err = internal.CmdKnow(os.Args[2:])
 	case "link":
 		err = internal.CmdLink(os.Args[2:])
+	case "backfill-comentions":
+		err = internal.CmdBackfillComentions(os.Args[2:])
 	case "context":
 		err = internal.CmdContext(os.Args[2:])
 	case "review":

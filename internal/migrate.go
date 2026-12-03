@@ -403,6 +403,23 @@ var migration004 = Migration{
 	ID:          "004",
 	Description: migration004Description,
 	DryRun: func(c *Client) (MigrationDryRun, error) {
+		// State-aware (the 003 client-side-simulation precedent): when
+		// Project.co_mention already exists — 003's canonical class-doc
+		// PUT may have carried it, and init-created databases have it
+		// from the start — the engine's simulation of CreateClassProperty
+		// FAILS on the existing property, so the honest preview is zero
+		// operations over the current schema.
+		schema, err := c.ListSchema()
+		if err != nil {
+			return MigrationDryRun{}, err
+		}
+		for _, d := range schema {
+			if typeOf(d) == "Class" && idOf(d) == "Project" {
+				if _, ok := d["co_mention"]; ok {
+					return MigrationDryRun{InstanceOperations: 0, SchemaOperations: 0, PostSchema: schema}, nil
+				}
+			}
+		}
 		return c.MigrationDryRun(migrationOps004)
 	},
 	Apply: func(c *Client) error {

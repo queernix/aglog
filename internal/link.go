@@ -13,10 +13,14 @@ import (
 // Session.actor + Activity.actors (Task 18g — "actor" replaced "agent"),
 // Session.parent (18f) and the three Repository edges (18e):
 // Session.repository / Artifact.repository (single), Project.repositories (Set).
+// co_mention (migration 004) is the Project↔Project provenance edge derived
+// when one write mentions 2+ projects — Set-typed like every derived/coded
+// relation, curatable post-hoc like the rest.
 var predicateCardinality = map[string]bool{
 	"mentions": true, "produced": true, "related_to": true, "about": true,
-	"actors":  true,
-	"part_of": false, "supersedes": false, "discovered_in": false,
+	"actors":     true,
+	"co_mention": true,
+	"part_of":    false, "supersedes": false, "discovered_in": false,
 	"project": false, "session": false, "actor": false,
 	"parent": false, "repository": false, "repositories": true,
 }

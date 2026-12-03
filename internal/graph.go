@@ -117,6 +117,13 @@ func BuildGraph(actors []Actor, projects []Project, sessions []Session, activiti
 		for _, t := range p.Repositories() {
 			link(p.ID(), "repositories", t)
 		}
+		// 15th link predicate (spec §3.2 amendment): the Project↔Project
+		// co_mention edge — derived at write time when one write mentions
+		// 2+ projects (comention.go), curatable via the link whitelist.
+		// Canonical direction: the smaller id is the source.
+		for _, t := range p.CoMentions() {
+			link(p.ID(), "co_mention", t)
+		}
 	}
 	for _, a := range artifacts {
 		link(a.ID(), "repository", a.RepositoryID())
