@@ -1,6 +1,11 @@
 services:
   terminusdb:
-    image: terminusdb/terminusdb-server:v12.1.0-rc3
+    # rc5 (2026-12-03): carries the handoff-poller self-wake fix
+    # (6ab1bf4b65) — rc3 idled at ~10.5% guest CPU on this instance from the
+    # poller's self-triggering IN_OPEN loop. Rehearsed: the live DB cloned to
+    # the rc5 test instance passed all gates (graph/review byte-identical,
+    # migrations, search) before this bump. See docs/operations.md §6.4.
+    image: terminusdb/terminusdb-server:v12.1.0-rc5
     container_name: terminusdb
     restart: unless-stopped
     ports:
