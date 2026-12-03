@@ -2,6 +2,7 @@ package internal
 
 import (
 	"errors"
+	"strings"
 )
 
 // writeBatch collects the documents of ONE logical event and flushes them
@@ -31,6 +32,10 @@ type writeBatch struct {
 	c       *Client
 	docs    []map[string]any
 	pending []func() error // residual conditional applies, run after the event's commit
+	// coProjects are the EXISTING projects this event's mention set
+	// references (the co-mention derivation input, resolved once in
+	// addConcepts; nil when the event mentions no project).
+	coProjects []Project
 }
 
 func newWriteBatch(c *Client) *writeBatch { return &writeBatch{c: c} }
@@ -66,7 +71,12 @@ func (b *writeBatch) addConcept(label string) (string, error) {
 }
 
 // addConcepts ensures a list of Concepts and returns their ids
-// (EnsureConcepts' semantics).
+// (EnsureConcepts' semantics). It is also the mention fan-out, so it is
+// where the co-mention derivation input is resolved: mention ids whose
+// slug matches an EXISTING project reference that project, and the flush
+// derives the pairwise Project↔Project edges for the event (comention.go).
+// The project resolution is ONE Projects() list call per event that
+// mentions anything — zero calls for mention-less writes.
 func (b *writeBatch) addConcepts(labels []string) ([]string, error) {
 	ids := make([]string, 0, len(labels))
 	for _, l := range labels {
@@ -77,6 +87,13 @@ func (b *writeBatch) addConcepts(labels []string) ([]string, error) {
 		if id != "" {
 			ids = append(ids, id)
 		}
+	}
+	if len(ids) > 0 {
+		projects, err := b.c.Projects()
+		if err != nil {
+			return nil, err
+		}
+		b.coProjects = projectsForConceptIDs(projects, ids)
 	}
 	return ids, nil
 }
@@ -185,9 +202,15 @@ func (b *writeBatch) addArtifact(path, kind, commit, repoID, author string) (str
 // flush appends primary — the event's own document, referencing the
 // collected ones — and lands the whole batch as ONE commit: a single
 // array POST with the LOGICAL event message (author and message land on
-// the one commit; the per-doc "ensure concept X" noise is gone). Queued
-// residual conditional applies (rare drift/pin paths) run afterwards, each
-// its own commit. Returns the primary document's id.
+// the one commit; the per-doc "ensure concept X" noise is gone). The
+// co-mention derivation follows as its own single WOQL commit (an array
+// POST cannot mutate documents that already exist, so the Project↔Project
+// edges cannot ride the event's commit — they land in the SAME command,
+// immediately after, one AddTriple transaction for all of the event's
+// pairs; a crash between the two commits is repaired by re-running
+// `aglog backfill-comentions`). Queued residual conditional applies
+// (rare drift/pin paths) run afterwards, each its own commit. Returns the
+// primary document's id.
 func (b *writeBatch) flush(primary map[string]any, author, message string) (string, error) {
 	if primary != nil {
 		b.add(primary)
@@ -198,6 +221,24 @@ func (b *writeBatch) flush(primary map[string]any, author, message string) (stri
 		if err == nil {
 			if len(ids) == 0 {
 				return "", errors.New("write batch: server returned no document ids")
+			}
+			// Co-mention derivation (comention.go): the event's mention
+			// set referenced 2+ existing projects → the canonical pair
+			// edges, minus what already exists, in one commit. Nothing
+			// to derive → no commit at all (the commit-cadence rule).
+			if len(b.coProjects) >= 2 {
+				edges := missingCoMentionEdges(b.coProjects,
+					coMentionEdgesFor(projectIDsOf(b.coProjects)))
+				if len(edges) > 0 {
+					msgs := make([]string, 0, len(edges))
+					for _, e := range edges {
+						msgs = append(msgs, coMentionEdgeString(e))
+					}
+					if err := applyCoMentionEdges(b.c, edges, author,
+						"derive co_mention: "+strings.Join(msgs, ", ")); err != nil {
+						return "", err
+					}
+				}
 			}
 			for _, f := range b.pending {
 				if err := f(); err != nil {

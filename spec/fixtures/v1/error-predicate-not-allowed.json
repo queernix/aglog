@@ -1,6 +1,6 @@
 {
   "error": {
     "code": "predicate_not_allowed",
-    "message": "unknown predicate \"hates\" (allowed: about, actor, actors, discovered_in, mentions, parent, part_of, produced, project, related_to, repositories, repository, session, supersedes)"
+    "message": "unknown predicate \"hates\" (allowed: about, actor, actors, co_mention, discovered_in, mentions, parent, part_of, produced, project, related_to, repositories, repository, session, supersedes)"
   }
 }

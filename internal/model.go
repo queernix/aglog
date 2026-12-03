@@ -48,6 +48,10 @@ func (d Actor) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
 type Project struct {
 	id, name, description, status, startedAt string
 	repositories                             []string
+	// coMentions are the Project↔Project co_mention edges (migration
+	// 004): derived when one write mentions 2+ projects, curatable via
+	// the link whitelist, canonicalized one edge per pair.
+	coMentions []string
 }
 
 func (d Project) ID() string             { return d.id }
@@ -57,11 +61,12 @@ func (d Project) Description() string    { return d.description }
 func (d Project) Status() string         { return d.status }
 func (d Project) StartedAt() string      { return d.startedAt }
 func (d Project) Repositories() []string { return d.repositories }
+func (d Project) CoMentions() []string   { return d.coMentions }
 
 func parseProject(raw map[string]any) Project {
 	return Project{id: str(raw, "@id"), name: str(raw, "name"), description: str(raw, "description"),
 		status: str(raw, "status"), startedAt: str(raw, "started_at"),
-		repositories: idList(raw, "repositories")}
+		repositories: idList(raw, "repositories"), coMentions: idList(raw, "co_mention")}
 }
 
 func (d Project) Raw() map[string]any {
@@ -77,6 +82,9 @@ func (d Project) Raw() map[string]any {
 	}
 	if len(d.repositories) > 0 {
 		raw["repositories"] = d.repositories
+	}
+	if len(d.coMentions) > 0 {
+		raw["co_mention"] = d.coMentions
 	}
 	return raw
 }
