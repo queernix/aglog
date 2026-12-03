@@ -49,25 +49,32 @@ type FindingData struct {
 	Label   string // raw label: concept label, knowledge statement, activity summary, project name
 }
 
-// FetchReviewDocs gathers the five document types the review computation needs.
-func FetchReviewDocs(c *Client) (projects []Project, sessions []Session, activities []Activity,
+// FetchReviewDocs gathers the five document types the review computation
+// needs, pinned to ref ("" = head).
+func FetchReviewDocsAt(c *Client, ref string) (projects []Project, sessions []Session, activities []Activity,
 	knowledge []Knowledge, concepts []Concept, err error) {
-	if projects, err = c.Projects(); err != nil {
+	if projects, err = listAsAt(c, "Project", parseProject, ref); err != nil {
 		return
 	}
-	if sessions, err = c.Sessions(); err != nil {
+	if sessions, err = listAsAt(c, "Session", parseSession, ref); err != nil {
 		return
 	}
-	if activities, err = c.Activities(); err != nil {
+	if activities, err = listAsAt(c, "Activity", parseActivity, ref); err != nil {
 		return
 	}
-	if knowledge, err = c.KnowledgeDocs(); err != nil {
+	if knowledge, err = listAsAt(c, "Knowledge", parseKnowledge, ref); err != nil {
 		return
 	}
-	if concepts, err = c.Concepts(); err != nil {
+	if concepts, err = listAsAt(c, "Concept", parseConcept, ref); err != nil {
 		return
 	}
 	return
+}
+
+// FetchReviewDocs gathers the five document types at head.
+func FetchReviewDocs(c *Client) (projects []Project, sessions []Session, activities []Activity,
+	knowledge []Knowledge, concepts []Concept, err error) {
+	return FetchReviewDocsAt(c, "")
 }
 
 // --- Reference queries (the decision rules, exactly once) ---
@@ -195,7 +202,7 @@ func reviewQueryFor(kind string, cutoff time.Time) map[string]any {
 // (orphan, knowledge, activity mentions, activity outcome, stale) and,
 // within a kind, by subject — deterministic regardless of WOQL's solution
 // order.
-func FindingsViaWoql(c *Client, now time.Time, days int) ([]FindingData, error) {
+func FindingsViaWoql(c *Client, now time.Time, days int, ref string) ([]FindingData, error) {
 	cutoff := now.AddDate(0, 0, -days)
 	specs := []struct {
 		kind       string
@@ -210,7 +217,14 @@ func FindingsViaWoql(c *Client, now time.Time, days int) ([]FindingData, error) 
 	}
 	var rows []FindingData
 	for _, s := range specs {
-		bindings, err := c.Woql(reviewQueryFor(s.kind, cutoff))
+		query := reviewQueryFor(s.kind, cutoff)
+		var bindings []map[string]any
+		var err error
+		if ref == "" {
+			bindings, err = c.Woql(query)
+		} else {
+			bindings, err = c.WoqlAt(query, "local/commit/"+ref)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("reference query %s: %w", s.kind, err)
 		}
@@ -372,16 +386,22 @@ func ReviewFromDocs(projects []Project, sessions []Session, activities []Activit
 // document, execute the reference WOQL queries against the live database
 // (cutoff bound as a typed xsd:dateTime), fetch the raw slices for the
 // renderer's presentation aggregates, and render. The Desktop API /review
-// serves this.
-func BuildReviewFindings(c *Client, now time.Time, days int) (ReviewFindings, error) {
-	if err := EnsureAglogQuery(c, ReviewQueryName, ReviewQueryVersion, ReviewQueryJSON()); err != nil {
-		return ReviewFindings{}, err
+// serves this. A ref-pinned read (M2.12) skips the AglogQuery ensure — a
+// historical read must not write; the decision rules are the inline WOQL
+// queries, the pinned document is provenance — and computes findings at
+// that commit; the staleness cutoff stays wall-clock (it is an analysis
+// parameter, not data).
+func BuildReviewFindings(c *Client, now time.Time, days int, ref string) (ReviewFindings, error) {
+	if ref == "" {
+		if err := EnsureAglogQuery(c, ReviewQueryName, ReviewQueryVersion, ReviewQueryJSON()); err != nil {
+			return ReviewFindings{}, err
+		}
 	}
-	data, err := FindingsViaWoql(c, now, days)
+	data, err := FindingsViaWoql(c, now, days, ref)
 	if err != nil {
 		return ReviewFindings{}, err
 	}
-	projects, sessions, activities, knowledge, concepts, err := FetchReviewDocs(c)
+	projects, sessions, activities, knowledge, concepts, err := FetchReviewDocsAt(c, ref)
 	if err != nil {
 		return ReviewFindings{}, err
 	}

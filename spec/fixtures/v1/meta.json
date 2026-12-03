@@ -2,6 +2,7 @@
   "api": 1,
   "database": "admin/agentlog",
   "product": "aglog",
+  "revision": "q7x2v9m4k8t3w6y1c5r0b9d4f7h2j5ln",
   "up": true,
   "version": "0.1.0"
 }

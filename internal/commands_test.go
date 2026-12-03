@@ -291,7 +291,7 @@ func TestCollectWorkstream(t *testing.T) {
 	_ = CmdSession([]string{"start", "--actor", "hermes", "--project", "Scope Two"})
 	_ = CmdLog([]string{"--kind", "fix", "--summary", "in scope two"})
 
-	d, err := CollectWorkstream(NewClient(LoadConfig()), "Project/scope-one", 0)
+	d, err := CollectWorkstream(NewClient(LoadConfig()), "Project/scope-one", 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +301,7 @@ func TestCollectWorkstream(t *testing.T) {
 	if d.Activities[0].Summary() != "in scope one" {
 		t.Fatalf("wrong activity: %+v", d.Activities[0])
 	}
-	if _, err := CollectWorkstream(NewClient(LoadConfig()), "Project/missing", 0); err == nil {
+	if _, err := CollectWorkstream(NewClient(LoadConfig()), "Project/missing", 0, ""); err == nil {
 		t.Fatal("expected not-found error")
 	}
 }

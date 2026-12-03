@@ -128,6 +128,7 @@ func BuildGraph(actors []Actor, projects []Project, sessions []Session, activiti
 type GraphOptions struct {
 	Days      int    // 0 = all time
 	ProjectID string // "" = all projects
+	Ref       string // "" = head; else a commit id pinning the read (M2.12)
 }
 
 // FetchGraph collects the document graph as node-link JSON via a single WOQL
@@ -142,7 +143,7 @@ func FetchGraph(c *Client, opts GraphOptions) (GraphJSON, error) {
 	if opts.Days > 0 {
 		cutoff = timeNowUTCAddDays(-opts.Days)
 	}
-	docs, err := c.woqlDocs(graphWoqlQuery(opts, cutoff))
+	docs, err := c.woqlDocsAt(graphWoqlQuery(opts, cutoff), opts.Ref)
 	if err != nil {
 		return GraphJSON{}, err
 	}

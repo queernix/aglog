@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -234,10 +235,25 @@ func trimBase(id string) string {
 	return strings.TrimPrefix(id, docBase)
 }
 
-// List returns all instance documents of one type.
-func (c *Client) List(docType string) ([]map[string]any, error) {
+// docPathRef returns the document API path, optionally pinned to a
+// commit-addressed ref. Verified live on 12.1.0-rc3 (M2.12 probe): the
+// /api/document ?ref= query parameter is SILENTLY IGNORED (head state
+// returned, HTTP 200) — the versioned-read capability is the path form
+// /api/document/{account}/{db}/local/commit/{commit-id}, which works for
+// both ?id= (single-document) and ?type= (list) reads. ref is the
+// branchspec tail: "" (head) or "local/commit/<commit-id>".
+func (c *Client) docPathRef(ref string) string {
+	if ref == "" {
+		return c.docPath()
+	}
+	return c.docPath() + "/local/commit/" + ref
+}
+
+// ListAt returns all instance documents of one type, pinned to ref
+// ("" = head).
+func (c *Client) ListAt(docType, ref string) ([]map[string]any, error) {
 	params := url.Values{"type": {docType}, "as_list": {"true"}, "unfold": {"false"}}
-	data, status, err := c.do("GET", c.docPath(), params, nil)
+	data, status, err := c.do("GET", c.docPathRef(ref), params, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -249,6 +265,11 @@ func (c *Client) List(docType string) ([]map[string]any, error) {
 		return nil, fmt.Errorf("decode list %s: %w; body: %s", docType, err, truncate(string(data), 300))
 	}
 	return docs, nil
+}
+
+// List returns all instance documents of one type (head).
+func (c *Client) List(docType string) ([]map[string]any, error) {
+	return c.ListAt(docType, "")
 }
 
 // ListAllDocs returns EVERY instance document (all @types): as_list with
@@ -271,10 +292,12 @@ func (c *Client) ListAllDocs() ([]map[string]any, error) {
 	return docs, nil
 }
 
-// GetOne fetches a single document by id; found=false when absent.
-func (c *Client) GetOne(id string) (map[string]any, bool, error) {
+// GetOneAt fetches a single document by id, pinned to ref ("" = head);
+// found=false when absent (at that ref — a document created after ref
+// is simply not there yet).
+func (c *Client) GetOneAt(id, ref string) (map[string]any, bool, error) {
 	params := url.Values{"id": {id}, "as_list": {"true"}, "unfold": {"false"}}
-	data, status, err := c.do("GET", c.docPath(), params, nil)
+	data, status, err := c.do("GET", c.docPathRef(ref), params, nil)
 	if err != nil {
 		return nil, false, err
 	}
@@ -289,6 +312,11 @@ func (c *Client) GetOne(id string) (map[string]any, bool, error) {
 		return nil, false, nil
 	}
 	return docs[0], true, nil
+}
+
+// GetOne fetches a single document by id at head; found=false when absent.
+func (c *Client) GetOne(id string) (map[string]any, bool, error) {
+	return c.GetOneAt(id, "")
 }
 
 // Replace PUTs a full replacement document (fetch first — PUT replaces wholesale).
@@ -519,11 +547,19 @@ func woqlAtAfter(cutoff string) map[string]any {
 	)
 }
 
-// woqlDocs runs a pattern query and returns the full documents bound to
-// "Doc", deduplicated by @id (branches are written to yield one solution
-// per document; the dedupe keeps the output contract intact regardless).
-func (c *Client) woqlDocs(query map[string]any) ([]map[string]any, error) {
-	bindings, err := c.Woql(query)
+// woqlDocsAt runs a pattern query pinned to ref ("" = head) and returns
+// the full documents bound to "Doc", deduplicated by @id (branches are
+// written to yield one solution per document; the dedupe keeps the
+// output contract intact regardless).
+func (c *Client) woqlDocsAt(query map[string]any, ref string) ([]map[string]any, error) {
+	var bindings []map[string]any
+	var err error
+	if ref == "" {
+		bindings, err = c.Woql(query)
+	} else {
+		// The commit-pinned path form (WOQL howto): local/commit/<id>.
+		bindings, err = c.WoqlAt(query, "local/commit/"+ref)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -541,6 +577,12 @@ func (c *Client) woqlDocs(query map[string]any) ([]map[string]any, error) {
 		docs = append(docs, d)
 	}
 	return docs, nil
+}
+
+// woqlDocs runs a pattern query at head and returns the full documents
+// bound to "Doc", deduplicated by @id.
+func (c *Client) woqlDocs(query map[string]any) ([]map[string]any, error) {
+	return c.woqlDocsAt(query, "")
 }
 
 // --- native schema-migration plumbing (Task 18g) ---
@@ -633,9 +675,10 @@ func (c *Client) ensureMigrationRecordClass() error {
 	return errors.New("MigrationRecord class missing from SchemaDocs")
 }
 
-// listAs fetches one document type and parses it into the typed model.
-func listAs[T Document](c *Client, docType string, parse func(map[string]any) T) ([]T, error) {
-	raw, err := c.List(docType)
+// listAsAt fetches one document type, pinned to ref ("" = head), and
+// parses it into the typed model.
+func listAsAt[T Document](c *Client, docType string, parse func(map[string]any) T, ref string) ([]T, error) {
+	raw, err := c.ListAt(docType, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -646,11 +689,22 @@ func listAs[T Document](c *Client, docType string, parse func(map[string]any) T)
 	return out, nil
 }
 
+// listAs fetches one document type at head and parses it into the typed model.
+func listAs[T Document](c *Client, docType string, parse func(map[string]any) T) ([]T, error) {
+	return listAsAt(c, docType, parse, "")
+}
+
 // Actors returns every Actor document, parsed into the typed model.
 func (c *Client) Actors() ([]Actor, error) { return listAs(c, "Actor", parseActor) }
 
+// ProjectsAt returns every Project document at ref ("" = head), parsed
+// into the typed model.
+func (c *Client) ProjectsAt(ref string) ([]Project, error) {
+	return listAsAt(c, "Project", parseProject, ref)
+}
+
 // Projects returns every Project document, parsed into the typed model.
-func (c *Client) Projects() ([]Project, error) { return listAs(c, "Project", parseProject) }
+func (c *Client) Projects() ([]Project, error) { return c.ProjectsAt("") }
 
 // Sessions returns every Session document, parsed into the typed model.
 func (c *Client) Sessions() ([]Session, error) { return listAs(c, "Session", parseSession) }
@@ -774,4 +828,83 @@ func isSearchNotIndexed(data []byte) bool {
 		return false
 	}
 	return e.Error.Type == "api:SearchNotIndexed"
+}
+
+// Log returns the commit list (GET /api/log/{account}/{db}), newest-first.
+// count > 0 passes the server-side ?count=N limit (verified live on
+// 12.1.0-rc3: `count` is honored, `limit` is ignored — the repo-wide
+// caution that rc3 silently ignores unknown GET parameters applies here
+// too, so the working parameter name is pinned in this comment and the
+// call). count=0 fetches the full history. Each entry carries identifier
+// (the commit id usable as a ref), timestamp (unix seconds), author and
+// message.
+func (c *Client) Log(count int) ([]Commit, error) {
+	path := "/api/log/" + c.cfg.Account + "/" + c.cfg.DB
+	var params url.Values
+	if count > 0 {
+		params = url.Values{"count": {strconv.Itoa(count)}}
+	}
+	data, status, err := c.do("GET", path, params, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status < 200 || status >= 300 {
+		return nil, apiErr("log", status, data)
+	}
+	var raw []struct {
+		Identifier string  `json:"identifier"`
+		Timestamp  float64 `json:"timestamp"`
+		Author     string  `json:"author"`
+		Message    string  `json:"message"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("decode log: %w; body: %s", err, truncate(string(data), 300))
+	}
+	commits := make([]Commit, 0, len(raw))
+	for _, r := range raw {
+		commits = append(commits, Commit{
+			ID:        r.Identifier,
+			Timestamp: r.Timestamp,
+			Author:    r.Author,
+			Message:   r.Message,
+		})
+	}
+	return commits, nil
+}
+
+// HeadCommit returns the latest commit id ("" when the database has no
+// commit history yet or the log is unreadable — callers decide whether
+// empty is fatal). One cheap call per invocation: ?count=1 makes the
+// cost constant regardless of history depth (measured on the live rc3
+// against a 179-commit database: ~0.06–0.25s vs ~1.0–2.0s for the full
+// log — no cache needed for /meta's ≥5s poll cadence).
+func (c *Client) HeadCommit() (string, error) {
+	commits, err := c.Log(1)
+	if err != nil {
+		return "", err
+	}
+	if len(commits) == 0 {
+		return "", nil
+	}
+	return commits[0].ID, nil
+}
+
+// RefExists reports whether ref names a commit of this database. Unknown
+// commit ids are indistinguishable from genuine server faults at the
+// TerminusDB layer (both answer HTTP 500 api:InternalServerError —
+// probed live), so ref validation is an explicit full-log membership
+// check rather than a "read at ref and see if it errors" probe. Cost is
+// one /api/log call (full history) per pinned read — acceptable for an
+// explicit history-navigation request.
+func (c *Client) RefExists(ref string) (bool, error) {
+	commits, err := c.Log(0)
+	if err != nil {
+		return false, err
+	}
+	for _, cm := range commits {
+		if cm.ID == ref {
+			return true, nil
+		}
+	}
+	return false, nil
 }

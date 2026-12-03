@@ -386,7 +386,7 @@ func TestServeLinkBodyLimit(t *testing.T) {
 
 // fixtureFiles is the §3.3 fixture inventory, in inventory-table order.
 var fixtureFiles = []string{
-	"meta.json", "graph.json", "graph-empty.json", "doc.json", "projects.json",
+	"meta.json", "revisions.json", "graph.json", "graph-empty.json", "doc.json", "projects.json",
 	"timeline.json", "workstream.md", "review.json", "cluster.json", "link.json",
 	"error-not-found.json", "error-bad-request.json", "error-unauthorized.json",
 	"error-predicate-not-allowed.json",
@@ -533,6 +533,28 @@ func clusterFixtureVectorHits() map[string][]clusterNeighbor {
 	}
 }
 
+// fixtureRevision pins /meta's revision field (M2.12): the head commit of
+// the fixture corpus's synthetic history — self-consistent with
+// revisions.json's first row (a plausible TerminusDB commit id shape).
+const fixtureRevision = "q7x2v9m4k8t3w6y1c5r0b9d4f7h2j5ln"
+
+// fixtureRevisions is the synthetic commit history revisions.json pins:
+// shaped like the corpus's own narrative (schema apply, corpus commit,
+// review pin) on the fixed fixture clock, newest-first. The wire payload
+// is built by the production buildRevisions path, so the fixture pins
+// the real DTO shape, ordering and timestamp rendering.
+func fixtureRevisions() []Commit {
+	t0 := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	at := func(min int) float64 {
+		return float64(t0.Add(-time.Duration(min) * time.Minute).Unix())
+	}
+	return []Commit{
+		{ID: fixtureRevision, Timestamp: at(0), Author: "aglog", Message: "review findings over the fixture corpus"},
+		{ID: "n4c8b2v6x9q3t7w5y1r0d4f8h2j6l5zn", Timestamp: at(2), Author: "hermes", Message: "log fixture corpus (activities, knowledge, artifacts)"},
+		{ID: "a1d5g9j3m7p1s4v8x2z6c0e4i8k2m6yn", Timestamp: at(5), Author: "aglog", Message: "apply agentlog schema"},
+	}
+}
+
 // writeFixturesTo renders the full §3.3 conformance fixture set into dir.
 // Deterministic: in-memory documents, fixed clock, no live server, no
 // network. Shared by the env-gated writer (TestWriteFixtures) and the
@@ -568,7 +590,14 @@ func writeFixturesTo(t *testing.T, dir string) {
 	}
 
 	// Full §3.3 inventory.
-	write("meta.json", map[string]any{"product": "aglog", "version": aglogVersion, "api": 1, "database": "admin/agentlog", "up": true})
+	write("meta.json", map[string]any{"product": "aglog", "version": aglogVersion, "api": 1,
+		"database": "admin/agentlog", "up": true, "revision": fixtureRevision})
+	// revisions.json pins GET /api/v1/revisions over the corpus's own
+	// (synthetic) commit history — §3.3's no-network rule applies (/api/log
+	// is a live server call), but the DTO, ordering and limit semantics are
+	// the production buildRevisions path. meta.json's revision is the
+	// newest commit, keeping the two fixtures self-consistent.
+	write("revisions.json", buildRevisions(fixtureRevisions(), revisionsLimitDefault))
 	g := BuildGraph(corpus.actors, corpus.projects, corpus.sessions, corpus.activities,
 		corpus.knowledge, corpus.concepts, corpus.artifacts, corpus.repositories)
 	write("graph.json", g)

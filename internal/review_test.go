@@ -327,7 +327,7 @@ func TestReviewReferenceQuery(t *testing.T) {
 	c := testClient(t)
 	now := seedReviewDB(t, c)
 
-	rowsWoql, err := FindingsViaWoql(c, now, 30)
+	rowsWoql, err := FindingsViaWoql(c, now, 30, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +436,7 @@ func TestBuildReviewFindingsProduction(t *testing.T) {
 	c := testClient(t)
 	now := seedReviewDB(t, c)
 
-	rf, err := BuildReviewFindings(c, now, 30)
+	rf, err := BuildReviewFindings(c, now, 30, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +499,7 @@ func TestAglogQueryV2UpgradeLive(t *testing.T) {
 	}
 	// next init/review upgrades the stored doc (Replace-on-drift)
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	if _, err := BuildReviewFindings(c, now, 30); err != nil {
+	if _, err := BuildReviewFindings(c, now, 30, ""); err != nil {
 		t.Fatal(err)
 	}
 	doc, found, err := c.GetOne("AglogQuery/" + ReviewQueryName)

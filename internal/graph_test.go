@@ -570,7 +570,7 @@ func TestCollectWorkstreamSortsLive(t *testing.T) {
 	}, "tester", "sort pin", false); err != nil {
 		t.Fatal(err)
 	}
-	d, err := CollectWorkstream(c, "Project/sort-pin", 0)
+	d, err := CollectWorkstream(c, "Project/sort-pin", 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,20 @@
+[
+  {
+    "id": "q7x2v9m4k8t3w6y1c5r0b9d4f7h2j5ln",
+    "timestamp": "2026-11-30T12:00:00Z",
+    "author": "aglog",
+    "message": "review findings over the fixture corpus"
+  },
+  {
+    "id": "n4c8b2v6x9q3t7w5y1r0d4f8h2j6l5zn",
+    "timestamp": "2026-11-30T11:58:00Z",
+    "author": "hermes",
+    "message": "log fixture corpus (activities, knowledge, artifacts)"
+  },
+  {
+    "id": "a1d5g9j3m7p1s4v8x2z6c0e4i8k2m6yn",
+    "timestamp": "2026-11-30T11:55:00Z",
+    "author": "aglog",
+    "message": "apply agentlog schema"
+  }
+]
