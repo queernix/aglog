@@ -1,0 +1,64 @@
+#!/bin/sh
+# tools/testenv — lifecycle for the test-only TerminusDB instance (:6364).
+#
+# The standing test-separation directive: suites must run against their own
+# instance so testing never impacts dogfooding or client work. Live tests
+# read AGLOG_URL via LoadConfig, so pointing the env at :6364 redirects the
+# whole suite; the dogfood stack (:6363 / :8787) is untouched.
+#
+# Usage:
+#   tools/testenv up        start terminusdb-test and wait until healthy
+#   tools/testenv down      stop the test instance (storage is ephemeral)
+#   tools/testenv status    health + DB inventory of both instances
+#   tools/testenv run CMD…  ensure the instance is up, then run CMD with
+#                           AGLOG_URL pointing at it (e.g.
+#                           tools/testenv run go test ./...)
+set -eu
+
+TEST_URL="http://127.0.0.1:6364"
+LIVE_URL="http://127.0.0.1:6363"
+CREDS="admin:root"
+
+probe() { # probe URL label n
+  i=0
+  while [ "$i" -lt 30 ]; do
+    if curl -s -m 3 -u "$CREDS" -o /dev/null "$1/api/info" 2>/dev/null; then
+      echo "$2: up (${i}x poll)"
+      return 0
+    fi
+    i=$((i + 1)); sleep 1
+  done
+  echo "$2: NOT reachable after ${i}s" >&2
+  return 1
+}
+
+case "${1:-}" in
+  up)
+    if podman container exists terminusdb-test 2>/dev/null; then
+      podman start terminusdb-test >/dev/null 2>&1 || true
+    else
+      podman compose -f docker-compose.yml up -d terminusdb-test
+    fi
+    probe "$TEST_URL" "test instance"
+    ;;
+  down)
+    podman stop terminusdb-test >/dev/null 2>&1 || echo "test instance: not running"
+    echo "test instance stopped (storage stays until the container is removed)"
+    ;;
+  status)
+    curl -s -m 3 -u "$CREDS" -o /dev/null -w "live  (6363): HTTP %{http_code} in %{time_total}s\n" "$LIVE_URL/api/info" || echo "live  (6363): down"
+    curl -s -m 3 -u "$CREDS" -o /dev/null -w "test  (6364): HTTP %{http_code} in %{time_total}s\n" "$TEST_URL/api/info" || echo "test  (6364): down"
+    show() { curl -s -m 5 -u "$CREDS" "$1/api/db/admin" | python3 -c 'import json,sys; print(" ".join(d["path"] for d in json.load(sys.stdin)))' 2>/dev/null || echo "(unreachable)"; }
+    echo "live DBs:  $(show "$LIVE_URL")"
+    echo "test DBs:  $(show "$TEST_URL")"
+    ;;
+  run)
+    shift
+    "$0" up
+    AGLOG_URL="$TEST_URL" "$@"
+    ;;
+  *)
+    echo "usage: $0 up|down|status|run CMD..." >&2
+    exit 2
+    ;;
+esac

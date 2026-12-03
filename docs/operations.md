@@ -16,7 +16,7 @@ compaction, draft until Tasks 18h/18i land.
 
 Contents: §1 podman machine · §2 storage, snapshots, restore · §3 dev-clone
 drill · §4 backup-recovery gotchas · §5 server wedge · §6 migrations +
-upgrades · §7 aglog serve timeouts.
+upgrades · §7 aglog serve timeouts · §8 test instance (:6364).
 
 ## 1. Podman machine
 
@@ -385,3 +385,27 @@ stored embedding vectors in bulk and computes distances locally — ~1.3s
 measured against the live DB, was ~54s), but any slow-but-legitimate
 handler now either completes inside 120s or fails with a real RST that is
 at least attributable, instead of a guaranteed mid-flight reset at 30s.
+
+## 8. Test instance (:6364) — the separation directive
+
+Suites never run against the dogfood stack. **TESTED** (2026-12-03,
+end-to-end with a known-name DB): the test-only instance lives at
+`127.0.0.1:6364` (compose service `terminusdb-test`, same image + vectorlink
+env, **ephemeral container-local storage** — throwaway DBs must not grow
+the durable bind), managed by `tools/testenv`:
+
+- `tools/testenv up` — start + wait for health (30 × 1s polls)
+- `tools/testenv down` — stop (storage persists until the container is removed)
+- `tools/testenv status` — health + DB inventory of BOTH instances
+- `tools/testenv run CMD…` — ensure up, then run with
+  `AGLOG_URL=http://127.0.0.1:6364` (e.g. `tools/testenv run go test ./...`)
+
+The mechanism is the config layer, not test-code changes: every live test
+builds its client from `LoadConfig()`, which reads `AGLOG_URL` (default
+`127.0.0.1:6363`). Unreachable test instance → live tests **skip** with
+"TerminusDB not reachable at …" (probe the port before assuming a wedge).
+A DB named via `AGLOG_DB` lands only on the instance `AGLOG_URL` names —
+verified by creating a known-name DB and asserting it absent from the
+live instance. The dogfood daemon (:8787) and live DB are untouched by
+suite churn; a wedged test instance restarts without touching the live
+container (`podman restart terminusdb-test`).
