@@ -78,15 +78,22 @@ All timestamps are RFC 3339 UTC (`2026-11-30T14:22:33Z`). Document ids are aglog
 | `GET /workstream` | `days` | `0` = all | |
 | `GET /review` | `days` | **`7`** | same default as the CLI's `aglog review`; explicit values (including `0`) are honored as written |
 | `GET /cluster` | `k` | **`5`** | non-integer or <1 → default; >100 clamps to 100; the effective `k` is echoed in the response |
+| `GET /revisions` | `limit` | **`50`** | non-integer or <1 → default; >500 clamps to 500 (the `k` precedent) |
+| `GET /graph`, `GET /timeline`, `GET /doc`, `GET /workstream`, `GET /projects`, `GET /review` | `ref` | head | optional commit id pinning every read in that response to that commit; unknown → 404 `not_found` (see *Revision pinning* below) |
+| `GET /cluster` | `ref` | — | not supported (live-only): present → 400 `bad_request` |
 | `POST /link` | body fields | — | `subject`, `predicate`, `object` required (missing → 400 `bad_request`); `author` optional, defaults server-side |
 
 Non-integer and negative `days` values are treated as `0`.
 
+**Revision pinning (`ref`, added M2.12):** the document-backed read endpoints — `/graph`, `/timeline`, `/doc`, `/workstream`, `/projects`, `/review` — accept an optional `ref=<commit-id>` pinning every read in that response to the named commit; omitted (or empty) = head, with no behavior change. Valid ids are the commit ids `/revisions` lists (`/meta`'s `revision` is head). An unknown ref answers 404 `not_found` — never a silently degraded head read. Ref-pinned reads are strictly read-only (e.g. `/review` skips its reference-query pin at a ref; the staleness cutoff stays wall-clock — it is an analysis parameter, not data). **`/cluster` is live-only** — the vector index has no historical state — so it rejects `ref` loudly with 400 `bad_request` rather than answering from head. Implementation note (not wire contract): TerminusDB's document API silently ignores a `?ref=` query parameter; versioned reads use the commit-addressed path form `local/commit/<id>` for both document and WOQL reads (verified against the reference 12.1.0-rc3).
+
 #### `GET /api/v1/meta`
 Server status ping. Cheap; safe to poll (≥ 5 s intervals).
 ```json
-{ "product": "aglog", "version": "0.1.0", "api": 1, "database": "admin/agentlog", "up": true }
+{ "product": "aglog", "version": "0.1.0", "api": 1, "database": "admin/agentlog", "up": true,
+  "revision": "jv82jh49k9p2bcszx3ycikmzh42elg8" }
 ```
+- **`revision`** (added M2.12): the head TerminusDB commit id — the change signal for revision-aware live updates. Clients compare revisions across polls and refetch the active view on change. Empty string when the log is unreadable or the database has no commits yet (`up: false` in the same payload already carries the outage). One `?count=1` log call per request (~0.06–0.25 s measured against the reference rc3; constant in history depth — no cache warranted at the ≥ 5 s poll cadence).
 
 #### `GET /api/v1/graph?days=N&project=<Project/...>`
 Node-link graph. `days=0` (default) = all time; `N>0` limits Activity/Knowledge nodes to items with `at` within N days. `project` restricts to that project's sessions and their activities/knowledge. Node order and link order are unspecified; clients must not depend on them.
@@ -163,7 +170,16 @@ Deterministic semantic clustering over the vector index — the server side of t
 - `assignments` covers EVERY `/graph` node id (the universe the client groups). Embedded nodes cluster semantically; every node without an embedding — the other six types, plus embedded docs not yet in the index — forms its own singleton cluster.
 - `k` (neighbor count) defaults to **5**, echoes its effective value (non-integer or <1 → default; >100 clamps to 100), and bounds the neighbors each node contributes to the graph.
 - `counts.nodes` = number of assignments; `counts.clusters` = distinct cluster ids.
-- Read-only like every GET. Vector indexing is asynchronous: a recently committed document may cluster singly until the index catches up. On a stack where the vector index is unavailable the endpoint answers 500 `server_error` — clients surface that and disable the mode.
+- Read-only like every GET. Vector indexing is asynchronous: a recently committed document may cluster singly until the index catches up. On a stack where the vector index is unavailable the endpoint answers 500 `server_error` — clients surface that and disable the mode. **Live-only (M2.12):** the vector index has no historical state, so `ref` is rejected with 400 `bad_request` (see *Revision pinning* above) — clients disable history pinning in Semantic mode.
+
+#### `GET /api/v1/revisions?limit=N`
+Recent commits, newest-first — the server side of revision history navigation. `limit` coerces like `k`: missing or non-integer or <1 → **50**; >500 clamps to 500. Bearer-gated like every endpoint.
+```json
+[ { "id": "jv82jh49k9p2bcszx3ycikmzh42elg8", "timestamp": "2026-12-03T14:22:33Z",
+    "author": "aglog", "message": "log activity" } ]
+```
+- `id` is a valid `ref` for the revision-pinned reads (above); `timestamp` is RFC 3339 UTC.
+- Deterministic (normative): newest-first — timestamp descending, stable; same-timestamp commits keep the commit log's own order. Identical database state produces byte-identical serialization.
 
 #### `POST /api/v1/link`
 Apply one edge. This is the **only write endpoint**.
@@ -186,6 +202,7 @@ The server's test suite MUST emit golden responses for every endpoint into `spec
 | File | Content | Endpoint |
 |---|---|---|
 | `meta.json` | server status object | `GET /meta` |
+| `revisions.json` | recent commits list (synthetic history — `/api/log` is a live server call, so the fixture pins a synthetic commit set rendered through the production builder) | `GET /revisions` |
 | `graph.json` | populated graph (every node type and every `link.rel` the fixture data exercises) | `GET /graph` |
 | `graph-empty.json` | empty database: `"nodes": []`, `"links": []` | `GET /graph` |
 | `doc.json` | one raw document, aglog-schema field names verbatim | `GET /doc` |
@@ -369,6 +386,7 @@ Both MUST consume `spec/fixtures/v1` in client tests and pass the same behaviora
 - 2026-12-02 (1.0 draft, pre-release): **inspector tiers + group-by + fill-view** (plan M2.6, user-approved direction: "popup bubbles for quick inspection which can then be made into a persistent inspector or popped out as needed"): FR-2 becomes the three-tier model — Tier-1 anchored summary popover at the node (no navigation inside; single escalation affordance; anchor-divergence rule normative), Tier-2 the docked study pane (unbounded drill-down, FR-21, raw-JSON), Tier-3 the pop-out utility panel sharing the same component and selection (opening the panel hides the dock; closing does not auto-redock); Semantic group-by per §3.2 `/cluster` with a `k` control and friendly 500 handling. FR-4 gains the Group-by clause (None/Project/Session/Kind/Semantic; counted super-nodes; explode/collapse; hull + spokes visual binding) and the **fill-view rule**: grouping changes never auto-fit — the aggregated layout fills the visible viewport rect at the current zoom/pan (user-directed for high-density readability); ⌘0 Fit and explicit Recenter remain the only viewport-moving commands, trace-instrumented. §6.1 gains the popover/panel standard-presentation rule and the one-source-of-truth clause for all affordances.
 - 2026-12-02 (1.0 draft, pre-release): **topology-aware grouped arrangement** (user-directed: "with group by project all of the nodes with direct edges to the project form a perimeter at the edge of the canvas and then children of those nodes are inside the perimeter, which makes them overlap with edges unnecessarily… This should be treated more like a cloud of particles"): FR-4's Group-by clause gains the topology-aware arrangement — grouping-key nodes and super-nodes contract inward, direct-edge satellites occupy a middle band, nodes without a direct edge the outer region (category edges run radially, not through the packed interior); placement is seeded-deterministic with organic irregular spacing (never an even geometric lattice). The edge-node crossing metric is a regression gate (calibrated RED→GREEN per grouping mode).
 - 2026-12-03 (1.0 draft, pre-release): **M2.11 — dataset/views separation + distribution UX** (user-directed; two amendments): (1) FR-1 restructured — the sidebar is pure view navigation (Library + Curation); dataset (project) selection moves to a leading toolbar dropdown present on every destination plus a File-menu Dataset item; "All Projects" resets; views with no data for the selected dataset render greyed with a notice affordance (tooltip + click popover) explaining why and remain navigable to their FR-20 empty states (user: "we are currently conflating dataset with views of the dataset, which is confusing"). (2) FR-4 gains Distribution methods — Strict Bands (default) / Force Only / Auto (the edge-crossing-pressure metric evaluated per payload, lower wins, ties to Strict Bands; the resolved choice recorded in the grouping_epoch trace; persists across launches) — and the Refit Distribution command (⇧⌘F) re-applying the fill transform at the current zoom/pan without touching the viewport (user: "a selectable distribution method and/or some sort of heuristic to automatically try to choose an optimal display… an option (with shortcut) to refit the distribution to the current zoom level").
+- 2026-12-03 (1.0 draft, pre-release): **M2.12 server half — revision-aware reads** (plan Task 21 Step 2f, user-directed: "a mechanism where I can choose a specific revision to look at"): `/meta` gains `revision` — the head TerminusDB commit id, the change signal clients compare across FR-17 polls (one `?count=1` log call per request, ~0.06–0.25 s measured against the reference rc3, constant in history depth — no cache; empty string when the log is unreadable). New read endpoint `GET /api/v1/revisions?limit=N` (recent commits newest-first as id/timestamp/author/message; `limit` coerces like `k` — bad/missing → 50, clamps at 500; deterministic ordering, RFC 3339 UTC timestamps; bearer-gated). The document-backed read endpoints (`/graph`, `/timeline`, `/doc`, `/workstream`, `/projects`, `/review`) gain an optional `ref=<commit-id>` pinning every read in that response to that commit — default head (no behavior change), unknown ref → 404 `not_found`, pinned reads strictly read-only; verified against live 12.1.0-rc3: the document API's `?ref=` query parameter is silently ignored, the versioned-read capability is the `local/commit/<id>` path form for both document and WOQL reads. `/cluster` documented **live-only** (the vector index has no historical state) and rejecting `ref` loudly with 400 `bad_request`. Fixtures: `meta.json` regains a pinned `revision` (self-consistent with `revisions.json`'s first row); new `revisions.json` (synthetic commit history per the §3.3 no-network rule) — all other fixtures byte-unchanged. Additive; no `/api/v2` bump required. The client half (FR-17 revision polling, update-interval control, the History affordance) follows as a separate change.
 
 ## 9. References
 

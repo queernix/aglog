@@ -229,7 +229,7 @@ func TestPerfSmoke(t *testing.T) {
 		return len(g.Nodes)
 	})
 	bench("workstream (new, one project)", func() int {
-		d, err := CollectWorkstream(c, "Project/perf-2", 0)
+		d, err := CollectWorkstream(c, "Project/perf-2", 0, "")
 		if err != nil {
 			t.Fatal(err)
 		}

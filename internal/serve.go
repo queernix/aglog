@@ -77,6 +77,29 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 		}
 	}
 	get := func(r *http.Request, k string) string { return r.URL.Query().Get(k) }
+	// resolveRef reads ?ref (the M2.12 revision pin): "" = head, else a
+	// commit id. A non-empty ref must name a commit of this database —
+	// unknown ids answer 404 not_found (spec §3.2), decided by an
+	// explicit full-log membership check because TerminusDB itself
+	// answers 500 api:InternalServerError for unknown refs (probed
+	// live), indistinguishable from a genuine fault. ok=false means the
+	// response is already written.
+	resolveRef := func(w http.ResponseWriter, r *http.Request) (string, bool) {
+		ref := get(r, "ref")
+		if ref == "" {
+			return "", true
+		}
+		exists, err := c.RefExists(ref)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
+			return "", false
+		}
+		if !exists {
+			writeErr(w, http.StatusNotFound, "not_found", "ref "+ref+" not found")
+			return "", false
+		}
+		return ref, true
+	}
 	// days parses the days query parameter strictly (spec §3.2: non-integer
 	// AND negative values are treated as 0). strconv.Atoi, not fmt.Sscanf —
 	// Sscanf silently partial-parses "7abc" to 7; Atoi rejects it.
@@ -98,17 +121,45 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 	}
 
 	mux.HandleFunc("GET /api/v1/meta", auth(func(w http.ResponseWriter, r *http.Request) {
+		// revision (M2.12): the head commit id — the change signal the
+		// client's FR-17 poll compares. One ?count=1 /api/log call per
+		// request: measured ~0.06–0.25s on the live rc3 (constant —
+		// bounded by count, not history depth), cheap enough for the
+		// ≥5s poll cadence that no cache is warranted. Unreadable log
+		// (or a DB with no commits yet) serializes as "" — up:false in
+		// the same payload already carries the outage.
+		revision, err := c.HeadCommit()
+		if err != nil {
+			revision = ""
+		}
 		writeJSON(w, map[string]any{
 			"product":  "aglog",
 			"version":  aglogVersion,
 			"api":      1,
 			"database": c.cfg.Account + "/" + c.cfg.DB,
 			"up":       c.Ping(),
+			"revision": revision,
 		})
 	}))
 
+	mux.HandleFunc("GET /api/v1/revisions", auth(func(w http.ResponseWriter, r *http.Request) {
+		// Revision history (M2.12, spec §3.2): recent commits newest-first.
+		// The limit coerces (bad/missing → 50, clamps at 500) and is passed
+		// to the server-side ?count so the log fetch is bounded.
+		revs, err := FetchRevisions(c, revisionsLimit(r))
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
+			return
+		}
+		writeJSON(w, revs)
+	}))
+
 	mux.HandleFunc("GET /api/v1/graph", auth(func(w http.ResponseWriter, r *http.Request) {
-		g, err := FetchGraph(c, GraphOptions{Days: days(r), ProjectID: get(r, "project")})
+		ref, ok := resolveRef(w, r)
+		if !ok {
+			return
+		}
+		g, err := FetchGraph(c, GraphOptions{Days: days(r), ProjectID: get(r, "project"), Ref: ref})
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
 			return
@@ -122,7 +173,11 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 			writeErr(w, http.StatusBadRequest, "bad_request", "id parameter required")
 			return
 		}
-		doc, found, err := c.GetOne(id)
+		ref, ok := resolveRef(w, r)
+		if !ok {
+			return
+		}
+		doc, found, err := c.GetOneAt(id, ref)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
 			return
@@ -135,7 +190,11 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 	}))
 
 	mux.HandleFunc("GET /api/v1/projects", auth(func(w http.ResponseWriter, r *http.Request) {
-		projects, err := c.Projects()
+		ref, ok := resolveRef(w, r)
+		if !ok {
+			return
+		}
+		projects, err := c.ProjectsAt(ref)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
 			return
@@ -149,7 +208,11 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 			writeErr(w, http.StatusBadRequest, "bad_request", "project parameter required")
 			return
 		}
-		d, err := CollectWorkstream(c, projectID, days(r))
+		ref, ok := resolveRef(w, r)
+		if !ok {
+			return
+		}
+		d, err := CollectWorkstream(c, projectID, days(r), ref)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				writeErr(w, http.StatusNotFound, "not_found", err.Error())
@@ -167,7 +230,11 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 			writeErr(w, http.StatusBadRequest, "bad_request", "project parameter required")
 			return
 		}
-		d, err := CollectWorkstream(c, projectID, days(r))
+		ref, ok := resolveRef(w, r)
+		if !ok {
+			return
+		}
+		d, err := CollectWorkstream(c, projectID, days(r), ref)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				writeErr(w, http.StatusNotFound, "not_found", err.Error())
@@ -183,8 +250,13 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 	mux.HandleFunc("GET /api/v1/review", auth(func(w http.ResponseWriter, r *http.Request) {
 		// Production path: the reference WOQL queries decide, the renderer
 		// presents (plan Task 18c) — the same decision rules the pinned
-		// AglogQuery document exposes to any implementation.
-		rf, err := BuildReviewFindings(c, time.Now().UTC(), daysOrDefault(r, 7))
+		// AglogQuery document exposes to any implementation. ?ref pins
+		// both the queries and the document reads to that commit (M2.12).
+		ref, ok := resolveRef(w, r)
+		if !ok {
+			return
+		}
+		rf, err := BuildReviewFindings(c, time.Now().UTC(), daysOrDefault(r, 7), ref)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
 			return
@@ -196,6 +268,14 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 		// Read-only semantic clustering (spec §3.2): k coerces to the
 		// default on bad values and clamps at the ceiling; the effective
 		// value is echoed in the response.
+		// LIVE-ONLY (M2.12): the vector index has no historical state, so
+		// ?ref is rejected loudly — 400 bad_request, never a silent head
+		// read that would masquerade as the requested revision.
+		if ref := get(r, "ref"); ref != "" {
+			writeErr(w, http.StatusBadRequest, "bad_request",
+				"cluster is live-only: the vector index has no historical state (ref "+ref+" not supported)")
+			return
+		}
 		resp, err := FetchClusters(c, clusterK(r), time.Now().UTC())
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "server_error", err.Error())

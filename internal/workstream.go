@@ -27,11 +27,13 @@ func errProjectNotFound(id string) error {
 // via a single project-scoped WOQL traversal query (sessions of the project
 // → activities of those sessions → knowledge discovered in those
 // activities), with the days window pushed down onto activities+knowledge
-// only. The documented sorts (started_at / at asc) and the WorkstreamData
-// contract are unchanged. Single data path for `aglog workstream` (markdown)
-// and the Desktop API.
-func CollectWorkstream(c *Client, projectID string, days int) (WorkstreamData, error) {
-	raw, found, err := c.GetOne(projectID)
+// only. ref pins every read to that commit ("" = head, M2.12): the project
+// document via the document API's commit-addressed path, the traversal via
+// the WOQL commit-addressed path. The documented sorts (started_at / at
+// asc) and the WorkstreamData contract are unchanged. Single data path
+// for `aglog workstream` (markdown) and the Desktop API.
+func CollectWorkstream(c *Client, projectID string, days int, ref string) (WorkstreamData, error) {
+	raw, found, err := c.GetOneAt(projectID, ref)
 	if err != nil {
 		return WorkstreamData{}, err
 	}
@@ -44,7 +46,7 @@ func CollectWorkstream(c *Client, projectID string, days int) (WorkstreamData, e
 	if days > 0 {
 		cutoff = timeNowUTCAddDays(-days)
 	}
-	docs, err := c.woqlDocs(workstreamWoqlQuery(projectID, cutoff))
+	docs, err := c.woqlDocsAt(workstreamWoqlQuery(projectID, cutoff), ref)
 	if err != nil {
 		return WorkstreamData{}, err
 	}
@@ -162,7 +164,7 @@ func CmdWorkstream(args []string) error {
 		}
 		name = st.Project
 	}
-	d, err := CollectWorkstream(NewClient(LoadConfig()), "Project/"+Slugify(name), *days)
+	d, err := CollectWorkstream(NewClient(LoadConfig()), "Project/"+Slugify(name), *days, "")
 	if err != nil {
 		return err
 	}
