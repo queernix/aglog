@@ -40,7 +40,10 @@ services:
   # Storage is deliberately ephemeral (container-local): test DBs are
   # throwaways and must not grow the durable bind.
   terminusdb-test:
-    image: terminusdb/terminusdb-server:v12.1.0-rc3
+    # rc5: carries upstream 6ab1bf4b65 (handoff-poller self-wake fix — rc3's
+    # poller spins ~1500 dir-scans/s at idle via its own IN_OPEN events).
+    # Validated here BEFORE any live-stack upgrade (runbook §5/§6).
+    image: terminusdb/terminusdb-server:v12.1.0-rc5
     container_name: terminusdb-test
     restart: "no"
     ports:

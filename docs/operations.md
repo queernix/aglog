@@ -272,12 +272,26 @@ trigger is load, not accumulated host state. Three new facts:
   healthily. Main request workers stall; the vectorlink indexer does not.
   If that line appears with a minutes-late timestamp, the request stalled
   server-side (not just in the VM network path).
-- **Fresh-instance idle burn.** A brand-new vectorlink rc3 container with
-  zero DBs idles at **~50% guest CPU** (the "auto-optimize: probabilistic
-  GC (1%) + optimization (10%)" plugin) and amplifies to **~165% host-side
-  krunkit** through the I/O emulation path (measured: stopping the empty
-  test container dropped krunkit 308% → 141%). Budget for it: every extra
-  TDB container costs ~1.5 host cores at idle.
+- **Fresh-instance idle burn — ROOT CAUSE FOUND (2026-12-03, profiled).**
+  A brand-new vectorlink rc3 container with zero DBs idles at **~50% guest
+  CPU** (the "auto-optimize" banner was a red herring — all Prolog threads
+  idle at 0.0%). The burn is the Rust handoff poller: rc3's
+  `handoff_poller_loop` watches `storage/vectorlink/index_tasks` with
+  inotify, but its own `claim_pending` scan opens the watched directory,
+  which emits `IN_OPEN|IN_ISDIR`, which wakes another scan — a self-
+  triggering loop at ~1,500 directory scans/s (~77k syscalls/10s; two tokio
+  workers + the notify inotify thread carry it), forever, even with zero
+  DBs. It amplifies to **~1.5 host-side krunkit cores** through the I/O
+  emulation path (stopping the empty test container dropped krunkit 308% →
+  141%). The live instance runs the same loop, throttled to ~10.5% by the
+  virtio-fs FUSE round trips — that is the live idle baseline's origin.
+  **Fixed upstream by `6ab1bf4b65`** (2026-11-18, "Stop the handoff poller
+  re-waking on its own directory scans") — shipped in **v12.1.0-rc4/rc5**;
+  rc3's `TERMINUSDB_INDEXER_HANDOFF_POLL_SECS` does NOT mitigate (the self-
+  wake bypasses the interval). Measured on v12.1.0-rc5 (test instance):
+  idle **1.1–1.5%**, vectorlink functional (live cluster/search/migration
+  smokes green). rc3-for-searchless-instances alternative:
+  `TERMINUSDB_INDEXER_BACKEND=none` (search endpoints then 400 honestly).
 - **The test instance isolates the blast radius (live-fire proof).** During
   a full test-instance wedge (suite timeouts en masse on :6364), the live
   stack answered `/graph` in 96 ms and the user's app never noticed. Run
