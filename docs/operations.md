@@ -260,6 +260,35 @@ path degrades again within one suite run. **A full podman machine restart
 clears it** (TESTED: immediately after `podman machine stop && podman machine
 start`, probes went 6/6 clean and the full suite passed ×2 back-to-back).
 
+**2026-12-03 refinements (post-reboot recurrence + server-side signature).**
+A host reboot cleared the stale state but the wedge returned within the hour
+under load — so machine restart is a **temporary clear, not a cure**; the
+trigger is load, not accumulated host state. Three new facts:
+
+- **Server-side stall signature.** The wedged instance's own log shows the
+  stall: `[ERROR] Client disconnected, signalled worker thread worker_14 for
+  pipe FD 68 (request POST-/api/db/admin/<db>-<n>)` arriving **minutes**
+  after the client already hung up, while indexer threads keep cycling
+  healthily. Main request workers stall; the vectorlink indexer does not.
+  If that line appears with a minutes-late timestamp, the request stalled
+  server-side (not just in the VM network path).
+- **Fresh-instance idle burn.** A brand-new vectorlink rc3 container with
+  zero DBs idles at **~50% guest CPU** (the "auto-optimize: probabilistic
+  GC (1%) + optimization (10%)" plugin) and amplifies to **~165% host-side
+  krunkit** through the I/O emulation path (measured: stopping the empty
+  test container dropped krunkit 308% → 141%). Budget for it: every extra
+  TDB container costs ~1.5 host cores at idle.
+- **The test instance isolates the blast radius (live-fire proof).** During
+  a full test-instance wedge (suite timeouts en masse on :6364), the live
+  stack answered `/graph` in 96 ms and the user's app never noticed. Run
+  suites via `tools/testenv run` (§8) — a wedged test instance restarts
+  with `podman restart terminusdb-test` and costs nothing.
+
+**Quiet-envelope rule.** Every green full-suite run to date was on a quiet
+host; every wedge occurred with concurrent host load (Tart image pull,
+post-boot indexing storm, another suite). Treat host quiet as a precondition
+for verification runs, not a nicety.
+
 **Recovery runbook, in escalation order:**
 
 ```bash
