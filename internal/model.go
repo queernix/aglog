@@ -17,26 +17,45 @@ type Document interface {
 
 type Actor struct {
 	id, name, description, actorType string
+	// identities (migration 006) are the identity-handle references — one
+	// IdentityEntry id per handle the actor is known by. `name` stays the
+	// display label; the identity set is the RESOLUTION surface.
+	identities []string
+	// operatedBy (migration 006) is the tenancy edge — the human actor
+	// whose context this agent runs in. Empty for humans and tenant-less
+	// agents ("" = the wire omits it).
+	operatedBy string
 }
 
-func (d Actor) ID() string          { return d.id }
-func (d Actor) Type() string        { return "Actor" }
-func (d Actor) Name() string        { return d.name }
-func (d Actor) Description() string { return d.description }
-func (d Actor) ActorType() string   { return d.actorType }
+func (d Actor) ID() string           { return d.id }
+func (d Actor) Type() string         { return "Actor" }
+func (d Actor) Name() string         { return d.name }
+func (d Actor) Description() string  { return d.description }
+func (d Actor) ActorType() string    { return d.actorType }
+func (d Actor) Identities() []string { return d.identities }
+func (d Actor) OperatedBy() string   { return d.operatedBy }
 
 func parseActor(raw map[string]any) Actor {
 	return Actor{id: str(raw, "@id"), name: str(raw, "name"), description: str(raw, "description"),
-		actorType: str(raw, "actor_type")}
+		actorType: str(raw, "actor_type"), identities: idList(raw, "identities"),
+		operatedBy: str(raw, "operated_by")}
 }
 
 // Raw always emits actor_type: provenance (human|agent|automation) is part
 // of the actor's identity and must never be written by omission — the
 // schema-level "agent" default only covers documents migrated from Agent.
+// The migration-006 fields are emitted when set and omitted when empty
+// (the additive-wire rule; the engine treats the Set as optional-on-insert).
 func (d Actor) Raw() map[string]any {
 	raw := map[string]any{"@type": "Actor", "@id": d.id, "name": d.name, "actor_type": d.actorType}
 	if d.description != "" {
 		raw["description"] = d.description
+	}
+	if len(d.identities) > 0 {
+		raw["identities"] = d.identities
+	}
+	if d.operatedBy != "" {
+		raw["operated_by"] = d.operatedBy
 	}
 	return raw
 }
@@ -133,6 +152,38 @@ func (d NameEntry) Raw() map[string]any {
 }
 
 func (d NameEntry) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
+
+// --- IdentityEntry (migration 006: actor identity handles) ---
+
+// IdentityEntry is one handle an actor is known by in one development
+// context (GitHub login, local username, PennKey, model name, ...). The
+// actor's `name` stays the display label; the identities set is the
+// RESOLUTION surface. Deliberately rhymes with NameEntry without its
+// validity interval: a handle is a context-labeled alias, not a historical
+// name — no valid_from/valid_to (schema.go documents the reasoning).
+type IdentityEntry struct {
+	id             string
+	handle, ctxStr string
+}
+
+func (d IdentityEntry) ID() string      { return d.id }
+func (d IdentityEntry) Type() string    { return "IdentityEntry" }
+func (d IdentityEntry) Handle() string  { return d.handle }
+func (d IdentityEntry) Context() string { return d.ctxStr }
+
+func parseIdentityEntry(raw map[string]any) IdentityEntry {
+	return IdentityEntry{id: str(raw, "@id"), handle: str(raw, "handle"), ctxStr: str(raw, "context")}
+}
+
+func (d IdentityEntry) Raw() map[string]any {
+	raw := map[string]any{"@type": "IdentityEntry", "@id": d.id, "handle": d.handle}
+	if d.ctxStr != "" {
+		raw["context"] = d.ctxStr
+	}
+	return raw
+}
+
+func (d IdentityEntry) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
 
 // --- Session ---
 

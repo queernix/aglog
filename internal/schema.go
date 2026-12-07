@@ -1,12 +1,13 @@
 package internal
 
 // SchemaDocs is the canonical agentlog schema: the @context document (the
-// store_indices gate for automatic indexing) plus 11 classes — 8 UuidV7-keyed
+// store_indices gate for automatic indexing) plus 12 classes — 8 UuidV7-keyed
 // document classes (caller-supplied @id allowed; server mints time-ordered
 // ids when omitted), the Lexical-keyed AglogQuery, Repository and
-// MigrationRecord classes, and the UuidV7-keyed NameEntry (migration 005's
-// identity-history entry class). Required Set properties must be present on
-// insert (empty array is legal).
+// MigrationRecord classes, the UuidV7-keyed NameEntry (migration 005's
+// identity-history entry class) and the UuidV7-keyed IdentityEntry
+// (migration 006's actor identity-handle class). Required Set properties
+// must be present on insert (empty array is legal).
 //
 // Actor (Task 18g): the Agent class renamed + generalized. Actor.actor_type
 // is a PLAIN REQUIRED xsd:string — exactly the property shape the native
@@ -57,7 +58,33 @@ func SchemaDocs() []map[string]any {
 			"description": opt("xsd:string"),
 			// human|agent|automation — CLI-whitelisted; required so
 			// provenance can never be written by omission.
-			"actor_type": "xsd:string"},
+			"actor_type": "xsd:string",
+			// identities (migration 006): the identity-handle set — one
+			// IdentityEntry per handle the actor is known by in one
+			// development context (GitHub login, local username, PennKey,
+			// model name, ...). `name` stays the display label; this set is
+			// the RESOLUTION surface — a write declaring ANY known handle
+			// attaches to the same actor node (one node per person).
+			// Plain Set (the rc3 Optional(Set) rule, above).
+			"identities": set("IdentityEntry"),
+			// operated_by (migration 006): agent tenancy — the human
+			// actor whose context this agent runs in ("agent X of user A"
+			// ≠ "agent X of user B"). Optional (humans and tenant-less
+			// agents carry none); owned agent ids are owner-qualified
+			// (Actor/<owner-slug>/<agent-slug>, normalize.go).
+			"operated_by": opt("Actor")},
+
+		// IdentityEntry (migration 006): one handle + the context it
+		// belongs to. Deliberately the NameEntry SHAPE (UuidV7 key, a
+		// required string + an optional string, no embedding —
+		// identifier-shaped identity data, not prose) WITHOUT
+		// NameEntry's valid_from/valid_to: a handle is a context-labeled
+		// alias, not a historical interval — a handle is current
+		// whenever the actor uses it, and retiring one is a delete edge,
+		// not an interval close. Don't force fields that have no meaning.
+		{"@type": "Class", "@id": "IdentityEntry", "@key": key,
+			"handle":  "xsd:string",
+			"context": opt("xsd:string")},
 
 		{"@type": "Class", "@id": "Project", "@key": key,
 			// repositories: plain Set — 12.1.0-rc3 rejects Optional(Set)

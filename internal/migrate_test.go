@@ -139,8 +139,8 @@ func legacyTestDB(t *testing.T) *Client {
 
 // TestMigrationsOrdered pins the registry: ordered, append-only, complete.
 func TestMigrationsOrdered(t *testing.T) {
-	if len(migrations) < 5 {
-		t.Fatalf("registry must carry migrations 001–005, got %d", len(migrations))
+	if len(migrations) < 6 {
+		t.Fatalf("registry must carry migrations 001–006, got %d", len(migrations))
 	}
 	for i, m := range migrations {
 		if m.ID == "" || m.Description == "" || m.DryRun == nil || m.Apply == nil {
@@ -150,11 +150,12 @@ func TestMigrationsOrdered(t *testing.T) {
 			t.Fatalf("registry out of order: %s before %s", migrations[i-1].ID, m.ID)
 		}
 	}
-	want := []string{"001", "002", "003", "004", "005"}
+	want := []string{"001", "002", "003", "004", "005", "006"}
 	for i, id := range want {
 		if migrations[i].ID != id {
-			t.Fatalf("registry must be %v, got [%s %s %s %s %s]", want,
-				migrations[0].ID, migrations[1].ID, migrations[2].ID, migrations[3].ID, migrations[4].ID)
+			t.Fatalf("registry must be %v, got [%s %s %s %s %s %s]", want,
+				migrations[0].ID, migrations[1].ID, migrations[2].ID, migrations[3].ID,
+				migrations[4].ID, migrations[5].ID)
 		}
 	}
 	if _, ok := migrationByID("001"); !ok {
@@ -301,8 +302,8 @@ func TestSchemaActorModelDocs(t *testing.T) {
 			classes++
 		}
 	}
-	if classes != 11 {
-		t.Fatalf("schema must carry 11 classes (Actor renamed + MigrationRecord added + migration 005's NameEntry), got %d", classes)
+	if classes != 12 {
+		t.Fatalf("schema must carry 12 classes (Actor renamed + MigrationRecord added + migration 005's NameEntry + migration 006's IdentityEntry), got %d", classes)
 	}
 
 	actor := findClass(t, docs, "Actor")
@@ -415,7 +416,7 @@ func TestGraphDeviationRule(t *testing.T) {
 		parseActivity(map[string]any{"@id": "Activity/pair", "session": "Session/s1",
 			"actors": []any{"Actor/hermes", "Actor/jamie"}}),
 	}
-	g := BuildGraph(actors, nil, sessions, activities, nil, nil, nil, nil)
+	g := BuildGraph(actors, nil, sessions, activities, nil, nil, nil, nil, nil)
 	var actorsLinks []Link
 	sessionActorLinks := 0
 	for _, l := range g.Links {
@@ -495,6 +496,14 @@ func TestMigrationDryRunWritesNothing(t *testing.T) {
 	c := legacyTestDB(t)
 	for _, m := range migrations {
 		if _, err := m.DryRun(c); err != nil {
+			if m.ID == "006" && strings.Contains(err.Error(), "presupposes migration 001") {
+				// 006's native ops target the Actor class (migration
+				// 001's rename): on this pre-001 schema the honest
+				// preview is the precondition error, not a fabricated
+				// landing. Nothing was written either way — the loop
+				// continues to assert exactly that below.
+				continue
+			}
 			t.Fatalf("dry-run %s: %v", m.ID, err)
 		}
 	}
@@ -944,10 +953,18 @@ func TestMigration003DryRunSchema(t *testing.T) {
 	}
 	expected := make([]map[string]any, 0, len(SchemaDocs()))
 	for _, d := range SchemaDocs() {
-		if idOf(d) == "NameEntry" {
-			continue // 005's class, not 003's
+		if idOf(d) == "NameEntry" || idOf(d) == "IdentityEntry" {
+			continue // 005's / 006's classes, not 003's
 		}
-		expected = append(expected, classDocAgainst(d, schema))
+		d = classDocAgainst(d, schema)
+		if idOf(d) == "Actor" {
+			// classDocAgainst prunes identities (IdentityEntry is not a
+			// class as of 003) but keeps operated_by — its target class
+			// Actor does exist. 006's property is still not 003's to
+			// land: drop it from the expected doc.
+			delete(d, "operated_by")
+		}
+		expected = append(expected, d)
 	}
 	if !schemaDocsEqual(dry.PostSchema, expected) {
 		t.Fatalf("post-003 schema != SchemaDocs as of 003:\nsimulated: %s\nexpected:  %s",
@@ -961,6 +978,9 @@ func TestMigration003DryRunSchema(t *testing.T) {
 		}
 		if idOf(d) == "NameEntry" {
 			t.Fatal("003 must not carry the NameEntry class (005 creates it)")
+		}
+		if idOf(d) == "IdentityEntry" {
+			t.Fatal("003 must not carry the IdentityEntry class (006 creates it)")
 		}
 	}
 	// Dry-run wrote nothing: the live schema still lacks the templates and

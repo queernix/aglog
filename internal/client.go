@@ -767,6 +767,19 @@ func (c *Client) NameEntriesAt(ref string) ([]NameEntry, error) {
 // NameEntries returns every NameEntry document, parsed into the typed model.
 func (c *Client) NameEntries() ([]NameEntry, error) { return c.NameEntriesAt("") }
 
+// IdentityEntriesAt returns every IdentityEntry document at ref ("" = head),
+// parsed into the typed model — the materialized identity handles of the
+// actors (migration 006). Databases without the class (pre-006 schemas)
+// answer an empty listing (the MigrationRecord/NameEntry precedent,
+// probed).
+func (c *Client) IdentityEntriesAt(ref string) ([]IdentityEntry, error) {
+	return listAsAt(c, "IdentityEntry", parseIdentityEntry, ref)
+}
+
+// IdentityEntries returns every IdentityEntry document, parsed into the
+// typed model.
+func (c *Client) IdentityEntries() ([]IdentityEntry, error) { return c.IdentityEntriesAt("") }
+
 // Sessions returns every Session document, parsed into the typed model.
 func (c *Client) Sessions() ([]Session, error) { return listAs(c, "Session", parseSession) }
 

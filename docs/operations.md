@@ -532,3 +532,86 @@ sorted mention ids — the `ArtifactID` convention), so re-playing the same
 seed against the same database is a no-op (the same node, no duplicate).
 This is the fix for the 14 identical acceptance activities in the live DB;
 the live cleanup is a separate operator pass.
+
+## 10. Actor identity & tenancy (migration 006)
+
+### 10.1 The identity rule
+
+Each actor may be known by more than one handle depending on the
+development context — GitHub login, local username, PennKey, model name.
+An actor's `name` is the display label; its `identities` set is the
+**resolution surface**: one `IdentityEntry {handle, context?}` per handle
+(UuidV7-keyed, deterministic id over actor + handle + context — the
+`NameEntryID` convention; NO `valid_from`/`valid_to`: a handle is a
+context-labeled alias, not a historical interval, and retiring one is a
+delete edge, not an interval close).
+
+The write path resolves a declared actor onto the existing node before ever
+minting (`findActor`, shared by `EnsureActor`, the write batch, and every
+`--actor` path — CLI and MCP alike), in this order:
+
+1. exact `Actor/<id>` (any depth) — operator addressing, verbatim;
+2. owner-qualified `owner/agent` — structural: `Actor/<owner-slug>/<agent-slug>`;
+3. tenant-less slug id `Actor/<slug>`;
+4. identity handles — ANY actor whose handle slugifies to the declared slug.
+
+Case differences collapse through `Slugify`'s casefold: "Hermes" and
+"hermes", "KJ4TBT" and "kj4tbt" are one declared name. A handle carried by
+TWO DISTINCT actors is ambiguous — the write refuses listing both
+candidates, before anything is recorded (the same actor carrying the same
+handle in two contexts is fine: one node). A bare unknown name still refuses
+(the type-segment rule: `--actor name:type` to mint). Declare handles with
+`aglog actor identity --actor A --handle H [--context C]` — idempotent
+(re-declaring the same handle in the same context writes nothing).
+
+### 10.2 The tenancy rule (normative)
+
+An agent runs in a human's context: "agent X of user A" is a DIFFERENT node
+from "agent X of user B". `Actor.operated_by Optional<Actor>` points at the
+human whose context the agent runs in, and the id encodes the tenancy:
+
+- humans and tenant-less actors: `Actor/<slug>`;
+- owned agents: `Actor/<owner-slug>/<agent-slug>` — derived from the OWNER
+  NODE's id (never from the declared handle, so a handle-declared owner and
+  a name-declared owner mint the SAME id).
+
+The owner must EXIST (tenancy never implicitly mints a human — create it
+first with `--actor <name>:human`) and must be `actor_type=human`. The
+same-named agent under different owners upserts to different nodes; re-
+declaring an owned agent (bare or typed, by name or handle) attaches to the
+SAME node. A multi-segment name (`a/b/c`) is refused outright — it must
+never slug-collapse into a tenant-less id. `/link`'s whitelist deliberately
+does NOT include `operated_by`: tenancy is structural provenance minted with
+the node or by adoption, not a curatable edge.
+
+### 10.3 The adoption runbook (the live `Actor/hermes`)
+
+The pre-tenancy world — every actor minted before migration 006, the
+dogfood `Actor/hermes` among them — is tenant-less. Adoption is an EXPLICIT
+operator move attaching `operated_by` to every tenant-less non-human actor
+in ONE idempotent WOQL transaction; ids minted before 006 KEEP their legacy
+shape (the node is the identity; tenancy rides the edge, never a re-mint).
+Two entry points run the SAME state-checked step:
+
+- at migrate time: `AGLOG_ADOPT_OWNER=<human> aglog migrate 006` (the
+  adoption rides the migration; without the env var it is deferred — the
+  schema and the record still land, init ≡ migrate-to-head holds);
+- as a standalone, re-runnable command: `aglog actor adopt --owner <human>`
+  (the rehearsal and repair vehicle; a re-run adopts nothing, errors
+  nothing).
+
+The owner resolves by any known handle and is created with explicit
+`actor_type=human` when absent (never as agent — that would invert the
+edge). The LIVE run follows §6.4's pre-migration discipline end to end:
+
+1. cold pre-snapshot (§2.2);
+2. clone rehearsal (§3): `AGLOG_ADOPT_OWNER=<human> aglog migrate 006` on
+   the clone, then the gates — schema equals `SchemaDocs()`, the migration
+   record present, `Actor/hermes` carries `operated_by`, `/graph` renders
+   the `operated_by` node field and link, review output byte-identical;
+3. live run only on explicit go, logged to the graph with its outcome;
+4. post-run snapshot as the new baseline + count verification.
+
+If the live run missed `AGLOG_ADOPT_OWNER`, the repair is exactly
+`aglog actor adopt --owner <human>` — the same state-checked step, no
+re-migration.

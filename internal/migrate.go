@@ -575,8 +575,151 @@ var migration005 = Migration{
 	},
 }
 
+// migration006 actor-identity-tenancy adds the two Actor-schema
+// extensions (user-directed 2026-12-03, sequenced FIRST ahead of the
+// granular-permissions work):
+//   - the identity-handle set — Actor.identities Set<IdentityEntry>, where
+//     IdentityEntry is one handle + its development context (GitHub login,
+//     local username, PennKey, model name, ...). `name` stays the display
+//     label; the identity set is the RESOLUTION surface (actor.go
+//     findActor): a write declaring ANY known handle attaches to the SAME
+//     actor node — one node per person.
+//   - agent tenancy — Actor.operated_by Optional<Actor>: the human actor
+//     whose context an agent runs in ("agent X of user A" ≠ "agent X of
+//     user B"). Owned agent ids are minted owner-qualified
+//     (Actor/<owner-slug>/<agent-slug>, normalize.go); the same-named
+//     agent under different owners upserts to DIFFERENT nodes.
+//
+// The ADOPTION is a state-checked step riding this migration: when
+// AGLOG_ADOPT_OWNER designates the adopting human, every tenant-less
+// agent actor (the pre-tenancy world — Actor/hermes on the dogfood DB)
+// gains operated_by → the owner in the migration's commit sequence
+// (owner created with explicit human provenance when absent; the
+// rehearsal/live runs set the env var — operations.md §10.3). Without
+// the env var the adoption is DEFERRED: the schema and the record land
+// (init ≡ migrate-to-head holds — fresh inits create no actors), and the
+// repair is `aglog actor adopt --owner <name>` — the same step as a
+// standalone, re-runnable command. The schema ops are state-checked,
+// never history-checked (the 004/005 rule): a database that already
+// carries the class/properties (an idempotent init's canonical class-doc
+// PUT brought them) skips the native commit.
+const migration006Description = "actor-identity-tenancy: IdentityEntry class (handle, context?) + Actor.identities Set<IdentityEntry> (the any-handle resolution surface — one node per person) + Actor.operated_by Optional<Actor> (agent tenancy: owned ids Actor/<owner-slug>/<agent-slug>); the state-checked adoption attaches AGLOG_ADOPT_OWNER to every tenant-less agent actor when the env var is set (deferred otherwise — repair via `aglog actor adopt`)"
+
+// migrationOps006 is migration 006's native schema operation — probed on
+// 12.1.0-rc5: CreateClass takes the ENTIRE class document (UuidV7 key
+// included) and is always a weakening; CreateClassProperty of a Set and of
+// an Optional class are pure weakenings too (migration-005's Set +
+// migration-001's property shapes), so the dry-run reports zero instance
+// operations and the post-schema equals SchemaDocs() exactly (the
+// rehearsal gate, pinned in TestMigration006IdentityTenancy).
+var migrationOps006 = []map[string]any{
+	{"@type": "CreateClass", "class_document": map[string]any{
+		"@type": "Class", "@id": "IdentityEntry", "@key": map[string]any{"@type": "UuidV7"},
+		"handle":  "xsd:string",
+		"context": map[string]any{"@type": "Optional", "@class": "xsd:string"}}},
+	{"@type": "CreateClassProperty", "class": "Actor", "property": "identities",
+		"type": map[string]any{"@type": "Set", "@class": "IdentityEntry"}},
+	{"@type": "CreateClassProperty", "class": "Actor", "property": "operated_by",
+		"type": map[string]any{"@type": "Optional", "@class": "Actor"}},
+}
+
+// schemaHas006 reports whether the schema already carries migration 006's
+// shape (the IdentityEntry class plus both Actor properties) — the
+// state-checked skip for an idempotent init's canonical class-doc PUT and
+// for resumed applies.
+func schemaHas006(schema []map[string]any) bool {
+	var identityEntry, actorProps bool
+	for _, d := range schema {
+		if typeOf(d) != "Class" {
+			continue
+		}
+		switch idOf(d) {
+		case "IdentityEntry":
+			identityEntry = true
+		case "Actor":
+			_, hasIDs := d["identities"]
+			_, hasOB := d["operated_by"]
+			actorProps = hasIDs && hasOB
+		}
+	}
+	return identityEntry && actorProps
+}
+
+// schemaHasClass reports whether the schema carries a Class document with
+// the given id — the precondition probe for migrations whose native ops
+// target a class an earlier migration creates.
+func schemaHasClass(schema []map[string]any, class string) bool {
+	for _, d := range schema {
+		if typeOf(d) == "Class" && idOf(d) == class {
+			return true
+		}
+	}
+	return false
+}
+
+var migration006 = Migration{
+	ID:          "006",
+	Description: migration006Description,
+	DryRun: func(c *Client) (MigrationDryRun, error) {
+		// State-aware (the 004/005 precedent): when the 006 shape is
+		// already in the schema — an init-created database has it from
+		// the start, and the canonical class-doc PUT may have carried
+		// it — the honest preview is zero operations over the current
+		// schema (the engine's simulation of CreateClass fails on the
+		// existing class).
+		schema, err := c.ListSchema()
+		if err != nil {
+			return MigrationDryRun{}, err
+		}
+		if schemaHas006(schema) {
+			return MigrationDryRun{InstanceOperations: 0, SchemaOperations: 0, PostSchema: schema}, nil
+		}
+		if !schemaHasClass(schema, "Actor") {
+			// The engine's simulation refuses CreateClassProperty on a
+			// class the target schema does not carry (probed:
+			// api:SchemaOperationFailed) — 006's ops presuppose the Actor
+			// class (migration 001). The honest preview is the
+			// precondition error, not a fabricated zero-op landing.
+			return MigrationDryRun{}, errors.New("migration 006 presupposes migration 001 (the Actor class is absent) — apply the registry in order: aglog migrate 001")
+		}
+		return c.MigrationDryRun(migrationOps006)
+	},
+	Apply: func(c *Client) error {
+		// Step 1: the native schema ops — ONE atomic commit, skipped
+		// when the 006 shape is already in the schema (the resume rule;
+		// also the state-based skip when the canonical class-doc PUT
+		// carried it).
+		schema, err := c.ListSchema()
+		if err != nil {
+			return err
+		}
+		if !schemaHas006(schema) {
+			if !schemaHasClass(schema, "Actor") {
+				// Same precondition as the dry-run: the engine's
+				// ApplyMigration refuses CreateClassProperty on a class
+				// the schema does not carry — surface the registry-order
+				// instruction instead of the raw engine error.
+				return errors.New("migration 006 presupposes migration 001 (the Actor class is absent) — apply the registry in order: aglog migrate 001")
+			}
+			if err := c.ApplyMigration(migrationOps006, "aglog",
+				"migration 006 actor-identity-tenancy (schema: IdentityEntry + Actor.identities Set<IdentityEntry> + Actor.operated_by Optional<Actor>)"); err != nil {
+				return err
+			}
+		}
+		// Step 2: the adoption — AGLOG_ADOPT_OWNER attaches every
+		// tenant-less agent actor to the designated human (idempotent;
+		// deferred without the env var — the repair is `aglog actor
+		// adopt`).
+		if err := applyAdoption(c); err != nil {
+			return err
+		}
+		// Step 3: the record.
+		return writeMigrationRecord(c, "006", migration006Description)
+	},
+}
+
 // migrations is the ordered, append-only registry.
-var migrations = []Migration{migration001, migration002, migration003, migration004, migration005}
+var migrations = []Migration{migration001, migration002, migration003, migration004, migration005, migration006}
 
 // migrationByID resolves one registry entry.
 func migrationByID(id string) (Migration, bool) {
@@ -761,12 +904,16 @@ func resolveActivityActors(c *Client, specs []string, sessionID string, b *write
 	}
 	ids := make([]string, 0, len(parsed))
 	for _, p := range parsed {
-		id := "Actor/" + Slugify(p.name)
-		_, found, err := c.GetOne(id)
+		// Migration 006: ANY known handle resolves to the existing actor
+		// node (findActor: id form, owner/agent form, slug id, then
+		// identity handles) — one node per person. Malformed names and
+		// ambiguous handles (two distinct actors) refuse here, before
+		// any write.
+		id, err := findActor(c, p.name)
 		if err != nil {
 			return nil, err
 		}
-		if !found {
+		if id == "" {
 			if !p.hasType {
 				// A bare name resolves ONLY a pre-existing actor — creating
 				// one without a type would write provenance by omission.
@@ -774,10 +921,10 @@ func resolveActivityActors(c *Client, specs []string, sessionID string, b *write
 					p.name, p.name, allowedActorTypes())
 			}
 			if b != nil {
-				if _, err = b.addActor(p.name, p.actorType); err != nil {
+				if id, err = b.addActor(p.name, p.actorType); err != nil {
 					return nil, err
 				}
-			} else if _, err = EnsureActor(c, p.name, p.actorType); err != nil {
+			} else if id, err = EnsureActor(c, p.name, p.actorType); err != nil {
 				return nil, err
 			}
 		}
@@ -788,23 +935,13 @@ func resolveActivityActors(c *Client, specs []string, sessionID string, b *write
 
 // EnsureActor returns the Actor id, creating the document when absent with
 // an EXPLICIT actor_type (provenance is never written by omission; callers
-// whitelist the value — actorTypes). An existing actor is returned as-is:
-// the node is the identity, and its stored type is stable provenance.
+// whitelist the value — actorTypes). An existing actor resolves by ANY
+// known handle (migration 006) and is returned as-is: the node is the
+// identity, and its stored type is stable provenance. A qualified
+// owner/agent declaration mints the owner-qualified id with operated_by
+// → the human owner (actor.go ensureActor).
 func EnsureActor(c *Client, name, actorType string) (string, error) {
-	id := "Actor/" + Slugify(name)
-	_, found, err := c.GetOne(id)
-	if err != nil {
-		return "", err
-	}
-	if !found {
-		if _, err := c.Post([]map[string]any{{"@type": "Actor", "@id": id, "name": name,
-			"actor_type": actorType}}, "aglog", "ensure actor "+name, false); err != nil {
-			if _, won := createRaceDoc(c, id, err); !won {
-				return "", err
-			}
-		}
-	}
-	return id, nil
+	return ensureActor(c, nil, name, actorType)
 }
 
 // --- CLI ---------------------------------------------------------------------

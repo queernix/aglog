@@ -139,7 +139,7 @@ func oldFetchGraph(c *Client, opts GraphOptions) (GraphJSON, error) {
 		activities = activitiesAfter(activities, cutoff)
 		knowledge = knowledgeAfter(knowledge, cutoff)
 	}
-	return BuildGraph(agents, projects, sessions, activities, knowledge, concepts, artifacts, nil), nil
+	return BuildGraph(agents, projects, sessions, activities, knowledge, concepts, artifacts, nil, nil), nil
 }
 
 // oldCollectWorkstream is the pre-migration /timeline strategy: three full

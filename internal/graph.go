@@ -10,6 +10,22 @@ type Node struct {
 	ID    string `json:"id"`
 	Type  string `json:"type"`
 	Label string `json:"label"`
+	// Identities materialize on Actor nodes only (migration 006): the
+	// handles with their contexts — the identity display the client
+	// inspector renders. nil on every other node and on identity-less
+	// actors (omitempty).
+	Identities []NodeIdentity `json:"identities,omitempty"`
+	// OperatedBy (migration 006) is the tenancy edge — the human actor
+	// whose context this agent runs in. Also rendered as an operated_by
+	// link; "" omits the field.
+	OperatedBy string `json:"operated_by,omitempty"`
+}
+
+// NodeIdentity is one materialized identity handle on an Actor node
+// (spec §3.2): the handle + the development context it belongs to.
+type NodeIdentity struct {
+	Handle  string `json:"handle"`
+	Context string `json:"context,omitempty"`
 }
 
 type Link struct {
@@ -29,15 +45,31 @@ type GraphJSON struct {
 // Activity→actor edges render ONLY on deviation from the session primary
 // (Task 18g): every activity carries actors=[primary] by default, so
 // rendering all of them would add an uninformative edge to nearly every
-// node; the deviation edge is the signal.
+// node; the deviation edge is the signal. identityEntries (migration 006)
+// materialize onto Actor nodes (unreferenced entry ids are skipped); the
+// operated_by tenancy edge renders as the 16th link predicate.
 func BuildGraph(actors []Actor, projects []Project, sessions []Session, activities []Activity,
-	knowledge []Knowledge, concepts []Concept, artifacts []Artifact, repositories []Repository) GraphJSON {
+	knowledge []Knowledge, concepts []Concept, artifacts []Artifact, repositories []Repository,
+	identityEntries []IdentityEntry) GraphJSON {
 	g := GraphJSON{Nodes: []Node{}, Links: []Link{}}
 	add := func(doc Document, label string) {
 		g.Nodes = append(g.Nodes, Node{ID: doc.ID(), Type: doc.Type(), Label: label})
 	}
+	// entryByID materializes Actor.identities (migration 006): the entries
+	// carry handle+context; the actor doc carries only the entry-id refs.
+	// Unmaterialized refs are skipped (the buildProjectsList precedent).
+	entryByID := map[string]IdentityEntry{}
+	for _, e := range identityEntries {
+		entryByID[e.ID()] = e
+	}
 	for _, a := range actors {
-		add(a, a.Name())
+		n := Node{ID: a.ID(), Type: a.Type(), Label: a.Name(), OperatedBy: a.OperatedBy()}
+		for _, eid := range a.Identities() {
+			if e, ok := entryByID[eid]; ok {
+				n.Identities = append(n.Identities, NodeIdentity{Handle: e.Handle(), Context: e.Context()})
+			}
+		}
+		g.Nodes = append(g.Nodes, n)
 	}
 	for _, p := range projects {
 		add(p, p.Name())
@@ -69,6 +101,11 @@ func BuildGraph(actors []Actor, projects []Project, sessions []Session, activiti
 		if subject != "" && object != "" {
 			g.Links = append(g.Links, Link{Source: subject, Target: object, Rel: pred})
 		}
+	}
+	// 16th link predicate (migration 006): the Actor→Actor tenancy edge —
+	// the agent and the human whose context it runs in.
+	for _, a := range actors {
+		link(a.ID(), "operated_by", a.OperatedBy())
 	}
 	for _, s := range sessions {
 		link(s.ID(), "actor", s.ActorID())
@@ -162,6 +199,7 @@ func FetchGraph(c *Client, opts GraphOptions) (GraphJSON, error) {
 	var concepts []Concept
 	var artifacts []Artifact
 	var repositories []Repository
+	var identityEntries []IdentityEntry
 	for _, d := range docs {
 		switch typeOf(d) {
 		case "Actor":
@@ -180,9 +218,12 @@ func FetchGraph(c *Client, opts GraphOptions) (GraphJSON, error) {
 			artifacts = append(artifacts, parseArtifact(d))
 		case "Repository":
 			repositories = append(repositories, parseRepository(d))
+		case "IdentityEntry":
+			identityEntries = append(identityEntries, parseIdentityEntry(d))
 		}
 	}
-	return BuildGraph(actors, projects, sessions, activities, knowledge, concepts, artifacts, repositories), nil
+	return BuildGraph(actors, projects, sessions, activities, knowledge, concepts, artifacts,
+		repositories, identityEntries), nil
 }
 
 // graphWoqlQuery builds the FetchGraph pattern query. Filter semantics are
@@ -218,6 +259,11 @@ func graphWoqlQuery(opts GraphOptions, cutoff string) map[string]any {
 		woqlDocBranch("Concept"),
 		woqlDocBranch("Artifact"),
 		woqlDocBranch("Repository"), // 8th branch (Task 18e)
+		// 9th branch (migration 006): the actor identity handles — NOT a
+		// node type, they materialize into Actor nodes. A database without
+		// the class answers an empty branch (probed: the pattern simply
+		// has no solutions, no error).
+		woqlDocBranch("IdentityEntry"),
 	)
 }
 

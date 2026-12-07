@@ -30,6 +30,16 @@ Usage:
                                                  move the display label (the id is
                                                  the identity and never changes);
                                                  the old name lands in names history
+  aglog actor identity --actor A --handle H [--context C]
+                                                 declare one identity handle (github
+                                                 login, local username, PennKey,
+                                                 model name, ...) for an existing
+                                                 actor — ANY known handle then
+                                                 resolves writes to the same node
+  aglog actor adopt --owner <human>             adopt every tenant-less agent
+                                                 actor to the designated human
+                                                 (the migration-006 adoption as a
+                                                 re-runnable operator command)
   aglog backfill-comentions [--dry-run]           re-derive Project↔Project co_mention edges
                                                  from historical mentions (idempotent)
   aglog context "query" [--count N]
@@ -42,6 +52,8 @@ Usage:
                                                  aglog_know, aglog_session)
 
 Env: AGLOG_URL AGLOG_USER AGLOG_KEY AGLOG_ACCOUNT AGLOG_DB
+      AGLOG_ADOPT_OWNER (optional, migration 006: adopt tenant-less agents
+      to this human at migrate time)
 `
 
 func main() {
@@ -65,6 +77,8 @@ func main() {
 		err = internal.CmdLink(os.Args[2:])
 	case "project":
 		err = internal.CmdProject(os.Args[2:])
+	case "actor":
+		err = internal.CmdActor(os.Args[2:])
 	case "backfill-comentions":
 		err = internal.CmdBackfillComentions(os.Args[2:])
 	case "context":
