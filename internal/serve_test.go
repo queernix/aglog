@@ -407,6 +407,10 @@ type fixtureCorpusDocs struct {
 	// nameEntries are the NameEntry documents the corpus's project names
 	// history references (migration 005 — /projects materializes them).
 	nameEntries []NameEntry
+	// identityEntries are the IdentityEntry documents the corpus actors'
+	// identities reference (migration 006 — /graph materializes them into
+	// the Actor nodes).
+	identityEntries []IdentityEntry
 }
 
 // fixtureCorpus builds the conformance corpus (verbatim the set the
@@ -479,9 +483,24 @@ func fixtureCorpus() fixtureCorpusDocs {
 		concepts: []Concept{parseConcept(map[string]any{"@id": "Concept/sacct", "label": "sacct"})},
 		// Task 18g: the corpus carries a human Actor alongside the AI primary —
 		// actor_type exercises the type vocabulary and the deviation edge.
+		// Migration 006 adds the identity/tenancy wire: hermes is jamie's
+		// agent (operated_by → the human, the 16th link.rel) and both
+		// actors carry identity handles — the fixture pins the /graph node
+		// payload the client inspector renders (handle+context, the owner
+		// edge) without touching the cluster vectors (identity entries
+		// are not nodes; the operated_by link is invisible to the kNN
+		// stubs).
 		actors: []Actor{
-			parseActor(map[string]any{"@id": "Actor/hermes", "name": "hermes", "actor_type": "agent"}),
-			parseActor(map[string]any{"@id": "Actor/jamie", "name": "jamie", "actor_type": "human"}),
+			parseActor(map[string]any{"@id": "Actor/hermes", "name": "hermes", "actor_type": "agent",
+				"identities": []any{"IdentityEntry/hermes-glm"}, "operated_by": "Actor/jamie"}),
+			parseActor(map[string]any{"@id": "Actor/jamie", "name": "jamie", "actor_type": "human",
+				"identities": []any{"IdentityEntry/jamie-github"}}),
+		},
+		identityEntries: []IdentityEntry{
+			parseIdentityEntry(map[string]any{"@id": "IdentityEntry/hermes-glm",
+				"handle": "glm", "context": "model"}),
+			parseIdentityEntry(map[string]any{"@id": "IdentityEntry/jamie-github",
+				"handle": "kj4tbt", "context": "github"}),
 		},
 		// The Artifact completes the §3.2 node-type set.
 		artifacts: []Artifact{parseArtifact(map[string]any{"@id": "Artifact/report-csv",
@@ -502,7 +521,7 @@ func fixtureCorpusGraph(t *testing.T) GraphJSON {
 	t.Helper()
 	corpus := fixtureCorpus()
 	return BuildGraph(corpus.actors, corpus.projects, corpus.sessions, corpus.activities,
-		corpus.knowledge, corpus.concepts, corpus.artifacts, corpus.repositories)
+		corpus.knowledge, corpus.concepts, corpus.artifacts, corpus.repositories, corpus.identityEntries)
 }
 
 // clusterFixtureVectorHits stubs the vector-index seam for cluster.json
@@ -626,9 +645,9 @@ func writeFixturesTo(t *testing.T, dir string) {
 	// newest commit, keeping the two fixtures self-consistent.
 	write("revisions.json", buildRevisions(fixtureRevisions(), revisionsLimitDefault))
 	g := BuildGraph(corpus.actors, corpus.projects, corpus.sessions, corpus.activities,
-		corpus.knowledge, corpus.concepts, corpus.artifacts, corpus.repositories)
+		corpus.knowledge, corpus.concepts, corpus.artifacts, corpus.repositories, corpus.identityEntries)
 	write("graph.json", g)
-	write("graph-empty.json", BuildGraph(nil, nil, nil, nil, nil, nil, nil, nil))
+	write("graph-empty.json", BuildGraph(nil, nil, nil, nil, nil, nil, nil, nil, nil))
 	write("doc.json", map[string]any{"@type": "Concept", "@id": "Concept/sacct", "label": "sacct"})
 	write("projects.json", buildProjectsList(corpus.projects, corpus.nameEntries))
 	write("timeline.json", WorkstreamData{Project: corpus.projects[0], Sessions: corpus.sessions, Activities: corpus.activities, Knowledge: corpus.knowledge})

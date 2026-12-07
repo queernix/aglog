@@ -99,16 +99,13 @@ func (b *writeBatch) addConcepts(labels []string) ([]string, error) {
 }
 
 // addActor ensures an Actor in the batch — EnsureActor's semantics (an
-// EXPLICIT actor_type on create; an existing actor is returned as-is).
+// EXPLICIT actor_type on create; an existing actor is returned as-is),
+// extended by migration 006: ANY known identity handle resolves to the
+// existing node, and a qualified owner/agent declaration mints the
+// owner-qualified id (Actor/<owner-slug>/<agent-slug>) with operated_by →
+// the human owner (actor.go ensureActor).
 func (b *writeBatch) addActor(name, actorType string) (string, error) {
-	id := "Actor/" + Slugify(name)
-	if _, found, err := b.c.GetOne(id); err != nil {
-		return "", err
-	} else if !found {
-		b.add(map[string]any{"@type": "Actor", "@id": id, "name": name,
-			"actor_type": actorType})
-	}
-	return id, nil
+	return ensureActor(b.c, b, name, actorType)
 }
 
 // addProject ensures a Project in the batch (EnsureProject's semantics:

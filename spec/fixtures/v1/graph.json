@@ -3,12 +3,25 @@
     {
       "id": "Actor/hermes",
       "type": "Actor",
-      "label": "hermes"
+      "label": "hermes",
+      "identities": [
+        {
+          "handle": "glm",
+          "context": "model"
+        }
+      ],
+      "operated_by": "Actor/jamie"
     },
     {
       "id": "Actor/jamie",
       "type": "Actor",
-      "label": "jamie"
+      "label": "jamie",
+      "identities": [
+        {
+          "handle": "kj4tbt",
+          "context": "github"
+        }
+      ]
     },
     {
       "id": "Project/xdmod",
@@ -72,6 +85,11 @@
     }
   ],
   "links": [
+    {
+      "source": "Actor/hermes",
+      "target": "Actor/jamie",
+      "rel": "operated_by"
+    },
     {
       "source": "Session/s1",
       "target": "Actor/hermes",

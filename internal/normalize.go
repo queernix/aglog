@@ -53,6 +53,64 @@ func ProjectID(name string) (string, error) {
 	return "Project/" + slug, nil
 }
 
+// --- actor ids (migration 006: identity handles + operated_by tenancy) -------
+//
+// The Actor id scheme encodes tenancy at MINT time:
+//
+//	human actors and tenant-less agents:  Actor/<slug>
+//	owned agents:                          Actor/<owner-slug>/<agent-slug>
+//
+// The owner slug is the OWNER NODE's canonical slug (its id fragment), so
+// the same-named agent under two owners mints two distinct ids by
+// construction ("agent X of user A" ≠ "agent X of user B") while the same
+// agent declared by the owner's name OR by any of the owner's identity
+// handles still upserts to the SAME id. Ids are minted once and never
+// re-derived (the ProjectID rule); the adopted tenant-less Actor/hermes
+// keeps its legacy id with tenancy carried by the operated_by edge.
+
+// ActorID derives the tenant-less actor node id from a declared name
+// (Actor/<slug>). A name containing "/" is refused — the owner-qualified
+// form "owner/agent" belongs to OwnedActorID, and a multi-segment name
+// must never silently slug-collapse into a tenant-less id. A name that
+// normalizes to an empty slug is refused (the ProjectID rule).
+func ActorID(name string) (string, error) {
+	if strings.Contains(name, "/") {
+		return "", fmt.Errorf("actor name %q carries '/' — the owner-qualified form is owner/agent (e.g. --actor owner/agent:%s)",
+			name, allowedActorTypes())
+	}
+	slug := Slugify(name)
+	if slug == "" {
+		return "", fmt.Errorf("actor name %q normalizes to an empty slug — an actor needs at least one letter or digit", name)
+	}
+	return "Actor/" + slug, nil
+}
+
+// OwnedActorID derives the owner-qualified agent id from the OWNER NODE id
+// and the agent's declared name: Actor/<owner-slug>/<agent-slug>. The
+// owner must be a tenant-less actor id (Actor/<slug> — humans never carry
+// an owner themselves), and the agent name must normalize to a non-empty
+// slug.
+func OwnedActorID(ownerID, agentName string) (string, error) {
+	ownerSlug := strings.TrimPrefix(ownerID, "Actor/")
+	if ownerSlug == "" || ownerSlug == ownerID || strings.Contains(ownerSlug, "/") {
+		return "", fmt.Errorf("owner %q must be a tenant-less actor id (Actor/<slug>)", ownerID)
+	}
+	slug := Slugify(agentName)
+	if slug == "" {
+		return "", fmt.Errorf("agent name %q normalizes to an empty slug — an agent needs at least one letter or digit", agentName)
+	}
+	return "Actor/" + ownerSlug + "/" + slug, nil
+}
+
+// IdentityEntryID derives the deterministic id of one identity-handle entry
+// from its own data: (actor id, handle, context) — the NameEntryID
+// convention, so declaring the same handle twice is the same entry (the
+// Set edge dedupes) while the same handle in a different context — or on a
+// different actor — is a distinct entry.
+func IdentityEntryID(actorID, handle, context string) string {
+	return hashID("IdentityEntry", actorID, handle, context)
+}
+
 // --- deterministic seed ids (the fixture/acceptance path) --------------------
 //
 // RUNTIME writes stay UuidV7-honest: two identical summaries at different

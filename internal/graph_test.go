@@ -15,7 +15,7 @@ func TestBuildGraph(t *testing.T) {
 		"summary": "s", "at": "2026-11-29T10:00:00Z", "session": "Session/s1",
 		"mentions": []any{"Concept/c1"}})}
 	concepts := []Concept{parseConcept(map[string]any{"@id": "Concept/c1", "label": "c1"})}
-	g := BuildGraph(actors, projects, sessions, activities, nil, concepts, nil, nil)
+	g := BuildGraph(actors, projects, sessions, activities, nil, concepts, nil, nil, nil)
 	if len(g.Nodes) != 5 {
 		t.Fatalf("expected 5 nodes, got %d: %+v", len(g.Nodes), g.Nodes)
 	}
@@ -37,7 +37,7 @@ func TestBuildGraph(t *testing.T) {
 		}
 	}
 	// empty graph must serialize as [] — never null (API contract, spec §3.1)
-	b, err := json.Marshal(BuildGraph(nil, nil, nil, nil, nil, nil, nil, nil))
+	b, err := json.Marshal(BuildGraph(nil, nil, nil, nil, nil, nil, nil, nil, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestBuildGraphDiscoveredInDirection(t *testing.T) {
 	knowledge := []Knowledge{parseKnowledge(map[string]any{"@id": "Knowledge/k1",
 		"statement": "ElapsedRaw is seconds", "at": "2026-11-29T10:05:00Z",
 		"discovered_in": "Activity/a1", "about": []any{}})}
-	g := BuildGraph(nil, nil, nil, nil, knowledge, nil, nil, nil)
+	g := BuildGraph(nil, nil, nil, nil, knowledge, nil, nil, nil, nil)
 	want := "Knowledge/k1|discovered_in|Activity/a1"
 	for _, l := range g.Links {
 		if l.Rel != "discovered_in" {
@@ -201,7 +201,7 @@ func TestBuildGraphParentLink(t *testing.T) {
 		parseSession(map[string]any{"@id": "Session/s1", "actor": "Actor/hermes",
 			"project": "Project/p1", "started_at": "2026-12-01T10:00:00Z", "parent": "Session/s0"}),
 	}
-	g := BuildGraph(nil, nil, sessions, nil, nil, nil, nil, nil)
+	g := BuildGraph(nil, nil, sessions, nil, nil, nil, nil, nil, nil)
 	want := "Session/s1|parent|Session/s0"
 	seen := false
 	for _, l := range g.Links {
@@ -279,7 +279,7 @@ func TestBuildGraphRepository(t *testing.T) {
 		"path": "64a61b1", "at": "2026-12-01T10:00:00Z", "repository": "Repository/aglog"})}
 	repositories := []Repository{parseRepository(map[string]any{"@id": "Repository/aglog",
 		"name": "aglog", "remote": "https://example.com/aglog.git"})}
-	g := BuildGraph(nil, projects, sessions, nil, nil, nil, artifacts, repositories)
+	g := BuildGraph(nil, projects, sessions, nil, nil, nil, artifacts, repositories, nil)
 
 	var repoNode *Node
 	for i, n := range g.Nodes {
@@ -327,11 +327,13 @@ func TestBuildGraphRepository(t *testing.T) {
 // scope as join triples on the session→activity→discovered_in chain, days
 // as a Gte over a typed xsd:dateTime literal.
 func TestGraphWoqlQueryAST(t *testing.T) {
-	// no filters: 8 plain branches (7 document types + Repository, Task 18e)
+	// no filters: 9 plain branches (7 document types + Repository, Task 18e,
+	// + IdentityEntry, migration 006 — the handle entries materialize into
+	// Actor nodes, never graph nodes)
 	q := graphWoqlQuery(GraphOptions{}, "")
 	ors := q["or"].([]map[string]any)
-	if len(ors) != 8 {
-		t.Fatalf("expected 8 type branches, got %d", len(ors))
+	if len(ors) != 9 {
+		t.Fatalf("expected 9 type branches, got %d", len(ors))
 	}
 	first := ors[0]["and"].([]map[string]any)
 	if first[0]["@type"] != "Triple" || first[len(first)-1]["@type"] != "ReadDocument" {
@@ -347,17 +349,25 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 		last[len(last)-1]["@type"] != "ReadDocument" || len(last) != 2 {
 		t.Fatalf("8th branch must be plain Repository (isa + read): %v", last)
 	}
+	// 9th branch: IdentityEntry — plain (isa + read), the migration 006
+	// handle entries; BuildGraph materializes them into Actor nodes
+	ninth := ors[8]["and"].([]map[string]any)
+	if ninth[0]["object"].(map[string]any)["node"] != "@schema:IdentityEntry" ||
+		ninth[len(ninth)-1]["@type"] != "ReadDocument" || len(ninth) != 2 {
+		t.Fatalf("9th branch must be plain IdentityEntry (isa + read): %v", ninth)
+	}
 
 	// project filter: session branch pins project, activity/knowledge chain through S/A
 	q = graphWoqlQuery(GraphOptions{ProjectID: "Project/p1"}, "")
 	ors = q["or"].([]map[string]any)
-	if len(ors) != 8 {
-		t.Fatalf("expected 8 type branches, got %d", len(ors))
+	if len(ors) != 9 {
+		t.Fatalf("expected 9 type branches, got %d", len(ors))
 	}
 	branchConds := func(i int) []map[string]any {
 		return ors[i]["and"].([]map[string]any)
 	}
 	// branch order: Agent(0) Project(1) Session(2) Activity(3) Knowledge(4) Concept(5) Artifact(6)
+	// Repository(7) IdentityEntry(8)
 	// sessions branch: Triple(D, project, "Project/p1")
 	sess := branchConds(2)
 	proj := sess[1]["object"].(map[string]any)
@@ -404,7 +414,7 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 	// unfiltered branches must NOT carry a days condition
 	q = graphWoqlQuery(GraphOptions{}, "2026-11-24T12:00:00Z")
 	ors = q["or"].([]map[string]any)
-	for _, i := range []int{0, 1, 2, 5, 6} {
+	for _, i := range []int{0, 1, 2, 5, 6, 7, 8} {
 		if conds := ors[i]["and"].([]map[string]any); len(conds) != 2 {
 			t.Fatalf("branch %d must stay unfiltered: %v", i, conds)
 		}
