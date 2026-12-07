@@ -20,6 +20,16 @@ Usage:
             [--actor name[:type]] (repeatable)
   aglog know "statement" [--about a,b] [--detail F|-] [--supersedes id] [--in id]
   aglog link <subject-id> <predicate> <object-id>
+  aglog project merge --from <slug> --into <slug> [--dry-run]
+                                                 absorb one project into another:
+                                                 re-home sessions + co_mention,
+                                                 union repositories, record the
+                                                 old name in names history, delete
+                                                 the old node (ONE atomic commit)
+  aglog project rename --project <slug> --name <new-name>
+                                                 move the display label (the id is
+                                                 the identity and never changes);
+                                                 the old name lands in names history
   aglog backfill-comentions [--dry-run]           re-derive Project↔Project co_mention edges
                                                  from historical mentions (idempotent)
   aglog context "query" [--count N]
@@ -53,6 +63,8 @@ func main() {
 		err = internal.CmdKnow(os.Args[2:])
 	case "link":
 		err = internal.CmdLink(os.Args[2:])
+	case "project":
+		err = internal.CmdProject(os.Args[2:])
 	case "backfill-comentions":
 		err = internal.CmdBackfillComentions(os.Args[2:])
 	case "context":

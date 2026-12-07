@@ -69,7 +69,10 @@ var eventRefFields = map[string][]refField{
 // Artifact.repository → Repository, Project.co_mention → the co-mentioned
 // Project — migration 004's derived edge replays with its endpoints).
 var refDocRefFields = map[string][]refField{
-	"Project":  {{"repositories", true}, {"co_mention", true}},
+	// names (migration 005): the identity history rides the event commit
+	// as ordinary referenced documents — the replay's equality gate covers
+	// the identity record verbatim.
+	"Project":  {{"repositories", true}, {"co_mention", true}, {"names", true}},
 	"Artifact": {{"repository", false}},
 }
 

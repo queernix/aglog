@@ -404,6 +404,9 @@ type fixtureCorpusDocs struct {
 	concepts     []Concept
 	artifacts    []Artifact
 	repositories []Repository
+	// nameEntries are the NameEntry documents the corpus's project names
+	// history references (migration 005 — /projects materializes them).
+	nameEntries []NameEntry
 }
 
 // fixtureCorpus builds the conformance corpus (verbatim the set the
@@ -412,7 +415,15 @@ type fixtureCorpusDocs struct {
 func fixtureCorpus() fixtureCorpusDocs {
 	return fixtureCorpusDocs{
 		projects: []Project{parseProject(map[string]any{"@id": "Project/xdmod", "name": "xdmod",
-			"description": "portal", "repositories": []any{"Repository/aglog"}})},
+			"description": "portal", "repositories": []any{"Repository/aglog"},
+			// Migration 005: the project's names-history reference — the
+			// pre-portal name with its closed validity interval
+			// (/projects materializes the entry; the current name is the
+			// live `name` label, history entries are PAST names only).
+			"names": []any{"NameEntry/xdmod-prior"}})},
+		nameEntries: []NameEntry{parseNameEntry(map[string]any{"@id": "NameEntry/xdmod-prior",
+			"name": "XDMoD Usage Portal", "valid_from": "2026-11-01T09:00:00Z",
+			"valid_to": "2026-11-20T09:00:00Z"})},
 		sessions: []Session{parseSession(map[string]any{"@id": "Session/s1", "actor": "Actor/hermes",
 			"project": "Project/xdmod", "started_at": "2026-11-29T09:00:00Z", "summary": "debugging",
 			"repository": "Repository/aglog"}),
@@ -619,7 +630,7 @@ func writeFixturesTo(t *testing.T, dir string) {
 	write("graph.json", g)
 	write("graph-empty.json", BuildGraph(nil, nil, nil, nil, nil, nil, nil, nil))
 	write("doc.json", map[string]any{"@type": "Concept", "@id": "Concept/sacct", "label": "sacct"})
-	write("projects.json", buildProjectsList(corpus.projects))
+	write("projects.json", buildProjectsList(corpus.projects, corpus.nameEntries))
 	write("timeline.json", WorkstreamData{Project: corpus.projects[0], Sessions: corpus.sessions, Activities: corpus.activities, Knowledge: corpus.knowledge})
 	// workstream.md is the one non-JSON golden (byte-wise compare). The live
 	// handler's "generated <RFC3339>" stamp is wall-clock; pin it to the fixed
@@ -737,4 +748,58 @@ func lineAt(b []byte, n int) string {
 		return lines[n-1]
 	}
 	return ""
+}
+
+// TestServeProjectsNamesHistory pins the /projects names-history shape
+// (migration 005): every entry carries the materialized NameEntry — the
+// PAST name with its validity interval — while `name` stays the live
+// label. A project without history carries names: [] (an array, never
+// null — the §3.2 Set hygiene).
+func TestServeProjectsNamesHistory(t *testing.T) {
+	ts := serveSetup(t)
+	c := NewClient(LoadConfig())
+
+	// Before any rename: the project's names history is an EMPTY array.
+	code, body := httpBody(t, ts.URL+"/api/v1/projects")
+	if code != 200 {
+		t.Fatalf("projects: %d %s", code, body)
+	}
+	var list []map[string]any
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatalf("decode projects: %v", err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("want 1 project, got %d", len(list))
+	}
+	if _, ok := list[0]["names"].([]any); !ok {
+		t.Fatalf("names must always be an array (possibly empty): %v", list[0])
+	}
+
+	// Rename, then the materialized history shows up.
+	if err := CmdProject([]string{"rename", "--project", "serve-test", "--name", "Serve Test Prime"}); err != nil {
+		t.Fatal(err)
+	}
+	code, body = httpBody(t, ts.URL+"/api/v1/projects")
+	if code != 200 {
+		t.Fatalf("projects after rename: %d %s", code, body)
+	}
+	list = nil
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatalf("decode projects after rename: %v", err)
+	}
+	if len(list) != 1 || list[0]["name"] != "Serve Test Prime" {
+		t.Fatalf("the live label must be the renamed name: %v", list[0])
+	}
+	names, ok := list[0]["names"].([]any)
+	if !ok || len(names) != 1 {
+		t.Fatalf("the rename must surface ONE names entry: %v", list[0])
+	}
+	entry, _ := names[0].(map[string]any)
+	if entry == nil || entry["name"] != "Serve Test" {
+		t.Fatalf("the entry must carry the OLD name: %v", entry)
+	}
+	if entry["valid_from"] == nil || entry["valid_to"] == nil {
+		t.Fatalf("the entry must carry the validity interval: %v", entry)
+	}
+	_ = c
 }

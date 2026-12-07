@@ -15,6 +15,10 @@ func CmdKnow(args []string) error {
 	detail := fs.String("detail", "", "detail payload: file path, or - for stdin")
 	supersedes := fs.String("supersedes", "", "Knowledge id this replaces")
 	in := fs.String("in", "", "Activity id this was discovered in (default: last logged activity)")
+	// --seed: the identity-derived Knowledge id (SeedKnowledgeID) — the
+	// fixture/acceptance path (log's --seed twin: the same seed twice is
+	// the SAME node).
+	seed := fs.Bool("seed", false, "deterministic id from the lesson identity (acceptance/fixture path; re-running the same seed is a no-op)")
 	// flag stops at the first non-flag argument, but the documented usage puts
 	// the statement first (`aglog know "stmt" --about a,b`); move leading
 	// positionals after the flags so both orders parse.
@@ -76,6 +80,9 @@ func CmdKnow(args []string) error {
 	}
 	if disc != "" {
 		doc["discovered_in"] = disc
+	}
+	if *seed {
+		doc["@id"] = SeedKnowledgeID(statement, aboutIDs)
 	}
 
 	id, err := b.flush(doc, actor, "know: "+truncate(statement, 80))

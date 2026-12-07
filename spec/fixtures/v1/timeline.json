@@ -4,6 +4,9 @@
     "@type": "Project",
     "description": "portal",
     "name": "xdmod",
+    "names": [
+      "NameEntry/xdmod-prior"
+    ],
     "repositories": [
       "Repository/aglog"
     ]

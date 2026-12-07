@@ -1,11 +1,12 @@
 package internal
 
 // SchemaDocs is the canonical agentlog schema: the @context document (the
-// store_indices gate for automatic indexing) plus 10 classes — 8 UuidV7-keyed
+// store_indices gate for automatic indexing) plus 11 classes — 8 UuidV7-keyed
 // document classes (caller-supplied @id allowed; server mints time-ordered
-// ids when omitted) and the Lexical-keyed AglogQuery, Repository and
-// MigrationRecord classes. Required Set properties must be present on insert
-// (empty array is legal).
+// ids when omitted), the Lexical-keyed AglogQuery, Repository and
+// MigrationRecord classes, and the UuidV7-keyed NameEntry (migration 005's
+// identity-history entry class). Required Set properties must be present on
+// insert (empty array is legal).
 //
 // Actor (Task 18g): the Agent class renamed + generalized. Actor.actor_type
 // is a PLAIN REQUIRED xsd:string — exactly the property shape the native
@@ -72,11 +73,35 @@ func SchemaDocs() []map[string]any {
 			// (comention.go; the same Set-dedupe upsert semantics as every
 			// Set edge: one canonical triple per unordered pair).
 			"co_mention": set("Project"),
+			// names (migration 005): the identity-history set — one
+			// NameEntry per PAST name with its validity interval. The
+			// CURRENT name stays the `name` property (the display label);
+			// history entries are closed intervals only (valid_to always
+			// set — the write path and the merge/rename commands keep
+			// that convention). The write path RESOLVES declared names
+			// against the entries (the aliases ARE the identity record),
+			// so a merged-away or renamed-away name attaches new writes to
+			// the surviving node instead of minting a fork.
+			"names": set("NameEntry"),
 			// Embedding coverage (migration 003): projects carry real prose
 			// (name + description) and now cluster semantically in /cluster.
 			"@metadata": embedding(
 				"query($id: ID){ Project(id: $id) { name description } }",
 				"{{name}}. {{description}}")},
+
+		// NameEntry (migration 005): one PAST name of a project — the
+		// shape is deliberately the general identity-history mechanism
+		// (graph objects carry identity history as data; the planned Actor
+		// identity set follows this exact shape). UuidV7-keyed so callers
+		// may supply deterministic ids (NameEntryID); name is REQUIRED (an
+		// entry without a name is meaningless); the interval is optional
+		// (unknown bounds stay unset — honest over invented). NO embedding
+		// block: identifier-shaped history data, not prose (the thin-type
+		// rule, like Actor/Session/Artifact/Repository).
+		{"@type": "Class", "@id": "NameEntry", "@key": key,
+			"name":       "xsd:string",
+			"valid_from": opt("xsd:dateTime"),
+			"valid_to":   opt("xsd:dateTime")},
 
 		{"@type": "Class", "@id": "Session", "@key": key,
 			// The session's primary actor (Task 18g: renamed from agent) +

@@ -31,6 +31,13 @@ func CmdLog(args []string) error {
 	repo := fs.String("repo", "", "repository slug — attaches Artifact.repository to every artifact of this entry")
 	outcome := fs.String("outcome", "", "ok|failed|blocked (structured result of this activity)")
 	commit := fs.String("commit", "", "commit hash — pins the repo state as one artifact {path: hash, commit: hash}")
+	// --seed derives the Activity id from the event's IDENTITY (SeedActivityID)
+	// instead of minting a fresh UuidV7: the fixture/acceptance path, where
+	// re-playing the same event against the same database is an idempotent
+	// no-op (the same seed input twice is the SAME node). Runtime writes stay
+	// UuidV7-honest by default — two identical summaries at different times
+	// are two real activities.
+	seed := fs.Bool("seed", false, "deterministic id from the event identity (acceptance/fixture path; re-running the same seed is a no-op)")
 	// --actor is repeatable (pair-work sets): name (pre-existing actor) or
 	// name:type (may create a new actor with explicit provenance). Absent
 	// resolves to [session.actor] at write time — every stored activity is
@@ -183,6 +190,11 @@ func CmdLog(args []string) error {
 	}
 	if *outcome != "" {
 		doc["outcome"] = *outcome
+	}
+	// --seed: the identity-derived id (see the flag). Supplied BEFORE the
+	// batch's other adds so the flush's primary carries it.
+	if *seed {
+		doc["@id"] = SeedActivityID(*kind, *summary, artifactIDs, mentionIDs)
 	}
 
 	// ONE commit for the whole event: the batch's array POST carries the

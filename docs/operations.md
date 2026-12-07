@@ -353,8 +353,12 @@ Live example (**TESTED 2026-12-02**, post-Actor baseline):
 
 - `--dry-run` prints the engine's `instance_operations`/`schema_operations`
   counts plus the complete post-migration schema and writes nothing — use it
-  as the rehearsal gate: the returned schema must equal `SchemaDocs()`
-  exactly.
+  as the rehearsal gate: for a pure native-op migration (005) the returned
+  schema must equal `SchemaDocs()` exactly; migration 003's client-side
+  simulation returns the canonical schema AS OF 003 (its class-doc PUT prunes
+  properties whose class a later migration brings — since 005,
+  `Project.names`/`NameEntry` are 005's to add — so the full-head equality is
+  pinned by init ≡ migrate-to-head instead).
 - Applied migrations are recorded natively in the commit log (the
   `ValidCommit` migration field) — the commit log IS the migration ledger.
 - Migrations apply through the engine's native `POST /api/migration` surface
@@ -402,6 +406,19 @@ clone rehearsal (review-verified, zero information loss) → live `migrate
 place, sessions rewired 1:1, 54/54 activities attributed, review output
 byte-identical, reindex complete, context smoke green) → post snapshot as
 the new baseline.
+
+**TESTED for an IMAGE upgrade (2026-12-03, rc3 → rc5)**: the same
+discipline with the rehearsal meaning "the real data on the new image" —
+cold pre-snapshot (418 MB) → cross-server clone of the live DB onto the
+rc5 test instance (`POST /api/clone` with `remote_url` INCLUDING the
+source path `/admin/agentlog` + `label` + `comment`; force `/api/index`)
+→ gates on the clone (graph 378/797 exact, review byte-identical,
+migrations 001-004, real-data search smoke) → compose bump + container
+recreate → identical gates on live → daemon restart + end-to-end daemon
+probes → post snapshot as the new baseline. Live idle CPU 10.5% → ~6%
+(the rc3 handoff-poller self-wake, §5, was the upgrade's driver).
+rc5 quirk observed: the `RequiredFieldsMissing` error body arrives
+TRUNCATED mid-JSON on the clone path — do not parse it, fix the payload.
 
 ## 7. `aglog serve` timeouts
 
@@ -452,3 +469,66 @@ verified by creating a known-name DB and asserting it absent from the
 live instance. The dogfood daemon (:8787) and live DB are untouched by
 suite churn; a wedged test instance restarts without touching the live
 container (`podman restart terminusdb-test`).
+
+## 9. Project identity & structure (migration 005)
+
+### 9.1 The identity rule
+
+A project node's id is its creation-time canonical slug (`Project/<slug>`,
+casefold + separator collapse — `ProjectID`), minted once and NEVER
+re-derived. `name` is the live display label; every PAST name lives in the
+`names` set as a `NameEntry {name, valid_from, valid_to}` (closed intervals:
+`valid_to` is always set on history entries; the current name never appears
+in `names`). The aliases ARE the identity record — the commit log stays the
+provenance ledger (merges/renames land as ordinary commits with author +
+message; there is deliberately NO log-stitching).
+
+The write path resolves a declared project name onto an existing node before
+ever minting: canonical slug id, then a project whose CURRENT name matches,
+then a names-history alias (`findProject`, shared by `EnsureProject` and the
+write batch). So the same declared project NEVER mints a second node — even
+after a rename or a merge, a session declared with the old name attaches to
+the surviving node. A name that normalizes to an empty slug is refused
+("a project needs at least one letter or digit").
+
+### 9.2 The minthood rule (normative)
+
+A **project** is a unit of workstream identity — something a review or
+timeline is ABOUT. The corollaries, learned from the 13 duplicate
+"built the aglog CLI" acceptance activities and the probe-DB sprawl:
+
+- **Spikes and probes are ACTIVITIES, not projects.** A throwaway experiment
+  (`tools/compact` probes, image-upgrade rehearsals, schema mechanics probes)
+  logs as ordinary activities under its PARENT project, mentioning what it
+  touched. It never mints a `Project/` node — that is how probe databases
+  ended up as project-shaped sprawl in the first place.
+- **Multi-repo is repositories, not projects.** One project spanning several
+  repositories attaches them via `Project.repositories` (and per-artifact
+  `--repo` at write time); a repository split NEVER forks the project.
+- **Renames are updates, not forks.** `aglog project rename --project <slug>
+  --name <new-name>` moves the label and records the closed name in `names`
+  (one commit; the id never changes; renaming to the current name is a no-op).
+- **Duplicates merge.** `aglog project merge --from <slug> --into <slug>
+  [--dry-run]` absorbs one project into another in ONE atomic WOQL
+  transaction: re-homes every session and every `co_mention` edge pointing at
+  the absorbed node, unions `repositories` and `names` (no loss), records the
+  absorbed project's name on the survivor as a closed-interval alias, and
+  deletes the old node. TerminusDB's per-transaction referential integrity IS
+  the delete gate — a reference the transaction did not re-home aborts the
+  whole transaction (`api:WOQLSchemaCheckFailure`, witness
+  `deleted_object_still_referenced`; probed live), so a merge can never
+  dangle. Re-running a landed merge errors cleanly with `not found`
+  (idempotent-safe). Run `--dry-run` first (it reports the counts per class
+  and writes nothing), and rehearse merges with real-data weight the §6.3
+  way — clone-rehearse on the test instance, gate, then run live.
+
+### 9.3 Seed determinism (`--seed`)
+
+Runtime writes stay UuidV7-honest (two identical summaries at different times
+are two real activities). The SEED path — acceptance runs and fixtures —
+passes `--seed` to `aglog log` / `aglog know`: the document id derives from
+the event's identity (sha256-16 of kind, summary, sorted produced ids and
+sorted mention ids — the `ArtifactID` convention), so re-playing the same
+seed against the same database is a no-op (the same node, no duplicate).
+This is the fix for the 14 identical acceptance activities in the live DB;
+the live cleanup is a separate operator pass.
