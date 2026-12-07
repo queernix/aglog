@@ -508,6 +508,31 @@ func woqlDeleteTriple(subject, predicate string, object map[string]any) map[stri
 		"object":    object}
 }
 
+// woqlAddTripleVar builds an AddTriple whose SUBJECT is a NodeValue
+// variable — the set-at-a-time re-homing form: a read conjunct binds the
+// variable per solution and the update fires under each binding (probed
+// live on 12.1.0-rc5: re-homing every session of one project in a single
+// transaction, deletes/inserts per binding).
+func woqlAddTripleVar(subject map[string]any, predicate string, object map[string]any) map[string]any {
+	return map[string]any{"@type": "AddTriple",
+		"subject":   subject,
+		"predicate": woqlNodeConst(predicate),
+		"object":    object}
+}
+
+// woqlDeleteTripleVar is woqlAddTripleVar's delete counterpart.
+func woqlDeleteTripleVar(subject map[string]any, predicate string, object map[string]any) map[string]any {
+	return map[string]any{"@type": "DeleteTriple",
+		"subject":   subject,
+		"predicate": woqlNodeConst(predicate),
+		"object":    object}
+}
+
+// woqlDateTime builds a typed xsd:dateTime literal constant — the
+// object-position value for dateTime-valued fields (probed live: the
+// woqlLiteral xsd:string form, dateTime twin).
+func woqlDateTime(s string) map[string]any { return woqlDataValue("xsd:dateTime", s) }
+
 func woqlDataVar(v string) map[string]any { return map[string]any{"@type": "DataValue", "variable": v} }
 
 // woqlDataValue builds a DataValue constant with an explicit XSD type — the
@@ -730,6 +755,17 @@ func (c *Client) ProjectsAt(ref string) ([]Project, error) {
 
 // Projects returns every Project document, parsed into the typed model.
 func (c *Client) Projects() ([]Project, error) { return c.ProjectsAt("") }
+
+// NameEntriesAt returns every NameEntry document at ref ("" = head),
+// parsed into the typed model — the materialized identity history of the
+// projects. Databases without the class (pre-005 schemas) answer an empty
+// listing (the MigrationRecord precedent, probed).
+func (c *Client) NameEntriesAt(ref string) ([]NameEntry, error) {
+	return listAsAt(c, "NameEntry", parseNameEntry, ref)
+}
+
+// NameEntries returns every NameEntry document, parsed into the typed model.
+func (c *Client) NameEntries() ([]NameEntry, error) { return c.NameEntriesAt("") }
 
 // Sessions returns every Session document, parsed into the typed model.
 func (c *Client) Sessions() ([]Session, error) { return listAs(c, "Session", parseSession) }

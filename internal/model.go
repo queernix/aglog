@@ -52,6 +52,10 @@ type Project struct {
 	// 004): derived when one write mentions 2+ projects, curatable via
 	// the link whitelist, canonicalized one edge per pair.
 	coMentions []string
+	// names (migration 005) are the identity-history references — one
+	// NameEntry id per PAST name with its validity interval. The CURRENT
+	// name is the `name` property; history entries are closed intervals.
+	names []string
 }
 
 func (d Project) ID() string             { return d.id }
@@ -62,11 +66,13 @@ func (d Project) Status() string         { return d.status }
 func (d Project) StartedAt() string      { return d.startedAt }
 func (d Project) Repositories() []string { return d.repositories }
 func (d Project) CoMentions() []string   { return d.coMentions }
+func (d Project) Names() []string        { return d.names }
 
 func parseProject(raw map[string]any) Project {
 	return Project{id: str(raw, "@id"), name: str(raw, "name"), description: str(raw, "description"),
 		status: str(raw, "status"), startedAt: str(raw, "started_at"),
-		repositories: idList(raw, "repositories"), coMentions: idList(raw, "co_mention")}
+		repositories: idList(raw, "repositories"), coMentions: idList(raw, "co_mention"),
+		names: idList(raw, "names")}
 }
 
 func (d Project) Raw() map[string]any {
@@ -86,10 +92,47 @@ func (d Project) Raw() map[string]any {
 	if len(d.coMentions) > 0 {
 		raw["co_mention"] = d.coMentions
 	}
+	if len(d.names) > 0 {
+		raw["names"] = d.names
+	}
 	return raw
 }
 
 func (d Project) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
+
+// --- NameEntry (migration 005: project identity history) ---
+
+// NameEntry is one PAST name of a project with its validity interval.
+// The names-history convention: the set carries only CLOSED intervals
+// (valid_to always set); the current name is the Project's `name` property.
+type NameEntry struct {
+	id                       string
+	name, validFrom, validTo string
+}
+
+func (d NameEntry) ID() string        { return d.id }
+func (d NameEntry) Type() string      { return "NameEntry" }
+func (d NameEntry) Name() string      { return d.name }
+func (d NameEntry) ValidFrom() string { return d.validFrom }
+func (d NameEntry) ValidTo() string   { return d.validTo }
+
+func parseNameEntry(raw map[string]any) NameEntry {
+	return NameEntry{id: str(raw, "@id"), name: str(raw, "name"),
+		validFrom: str(raw, "valid_from"), validTo: str(raw, "valid_to")}
+}
+
+func (d NameEntry) Raw() map[string]any {
+	raw := map[string]any{"@type": "NameEntry", "@id": d.id, "name": d.name}
+	if d.validFrom != "" {
+		raw["valid_from"] = d.validFrom
+	}
+	if d.validTo != "" {
+		raw["valid_to"] = d.validTo
+	}
+	return raw
+}
+
+func (d NameEntry) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
 
 // --- Session ---
 

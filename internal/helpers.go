@@ -105,12 +105,18 @@ func createRaceDoc(c *Client, id string, postErr error) (map[string]any, bool) {
 
 // EnsureProject returns the Project id, creating it when absent (desc only used at creation).
 func EnsureProject(c *Client, name, desc string) (string, error) {
-	id := "Project/" + Slugify(name)
-	_, found, err := c.GetOne(id)
+	// Identity resolution (migration 005): the canonical slug id first,
+	// then the CURRENT name, then the names-history aliases — the same
+	// declared project never mints a second node even after a rename or
+	// merge (findProject). An empty-slug name is refused here.
+	id, err := findProject(c, name)
 	if err != nil {
 		return "", err
 	}
-	if !found {
+	if id == "" {
+		if id, err = ProjectID(name); err != nil {
+			return "", err
+		}
 		doc := map[string]any{"@type": "Project", "@id": id, "name": name, "started_at": nowUTC()}
 		if desc != "" {
 			doc["description"] = desc

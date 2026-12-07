@@ -394,3 +394,64 @@ func TestPlanReplayIsReadOnly(t *testing.T) {
 		t.Fatalf("doc counts wrong: %v", plan.DocCounts)
 	}
 }
+
+// TestReplayCarriesNameEntries pins the names-history replay (migration
+// 005): a project's names references ride the event's commit as ordinary
+// referenced documents (refDocRefFields), verbatim, so the replay's
+// instance-dump equality gate covers the identity history too.
+func TestReplayCarriesNameEntries(t *testing.T) {
+	src := testClient(t)
+	if err := src.CreateDB("aglog replay names", "throwaway"); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.ApplySchema(SchemaDocs()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.Post([]map[string]any{
+		{"@type": "Actor", "@id": "Actor/hermes", "name": "hermes", "actor_type": "agent"},
+		{"@type": "NameEntry", "@id": "NameEntry/n1", "name": "Old Label",
+			"valid_from": "2026-11-01T00:00:00Z", "valid_to": "2026-12-01T00:00:00Z"},
+		{"@type": "Project", "@id": "Project/names-replay", "name": "Names Replay",
+			"started_at": "2026-11-01T00:00:00Z", "names": []any{"NameEntry/n1"}},
+		{"@type": "Session", "@id": "Session/s1", "actor": "Actor/hermes",
+			"project": "Project/names-replay", "started_at": "2026-12-01T00:00:00Z"},
+	}, "tester", "seed", false); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := PlanReplay(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.DocCounts["NameEntry"] != 1 {
+		t.Fatalf("the plan must count the NameEntry document: %v", plan.DocCounts)
+	}
+	for _, id := range plan.Unhandled {
+		if id == "NameEntry/n1" {
+			t.Fatal("the NameEntry must be reachable (referenced by its project)")
+		}
+	}
+
+	tgt := testClient(t)
+	if _, err := Replay(src, tgt, plan, nil); err != nil {
+		t.Fatal(err)
+	}
+	diffs, err := DumpDiff(src, tgt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(diffs) != 0 {
+		t.Fatalf("instance dumps must be equal (the names history replays verbatim): %v", diffs)
+	}
+	p, found, err := tgt.GetOne("Project/names-replay")
+	if err != nil || !found {
+		t.Fatalf("replayed project missing: %v %v", found, err)
+	}
+	if len(idList(p, "names")) != 1 || idList(p, "names")[0] != "NameEntry/n1" {
+		t.Fatalf("replayed project must carry its names reference: %v", p)
+	}
+	e, found, _ := tgt.GetOne("NameEntry/n1")
+	if !found || str(e, "name") != "Old Label" || str(e, "valid_to") != "2026-12-01T00:00:00Z" {
+		t.Fatalf("replayed NameEntry must be verbatim: %v", e)
+	}
+}

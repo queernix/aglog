@@ -3,12 +3,18 @@ package internal
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"sort"
 	"strings"
 )
 
-// Slugify normalizes a human label into a stable id fragment: lowercase,
-// any non-alphanumeric character acts as a separator (collapses to one
-// hyphen; leading/trailing separators are trimmed).
+// Slugify normalizes a human label into a stable id fragment: lowercase
+// (Go's case folding — every spelling of one declared name collapses to
+// the same fragment), any non-alphanumeric character acts as a separator
+// (collapses to one hyphen; leading/trailing separators are trimmed).
+// This is the IDENTITY normalization of the graph: the returned slug is
+// a join key (Repository, Concept, Actor, Project), so its behavior is
+// load-bearing and pinned by test — a change here forks existing nodes.
 func Slugify(s string) string {
 	var b strings.Builder
 	lastHyphen := false
@@ -31,4 +37,73 @@ func Slugify(s string) string {
 func ArtifactID(path string) string {
 	sum := sha256.Sum256([]byte(path))
 	return "Artifact/" + hex.EncodeToString(sum[:])[:16]
+}
+
+// ProjectID derives a project node id from a declared name: the canonical
+// slug (casefold + separator collapse) under the Project/ prefix. The slug
+// is the node's STABLE identity — minted once at creation, never
+// re-derived after a rename (the label may change; the id may not; the
+// names-history set carries the progression). A name that normalizes to
+// an empty slug is refused: no project node can live at "Project/".
+func ProjectID(name string) (string, error) {
+	slug := Slugify(name)
+	if slug == "" {
+		return "", fmt.Errorf("project name %q normalizes to an empty slug — a project needs at least one letter or digit", name)
+	}
+	return "Project/" + slug, nil
+}
+
+// --- deterministic seed ids (the fixture/acceptance path) --------------------
+//
+// RUNTIME writes stay UuidV7-honest: two identical summaries at different
+// times are two real activities, and the server mints a fresh time-ordered
+// id per write. The SEED path — acceptance runs and fixtures that re-play
+// the same event against the same database — derives the id from the
+// event's IDENTITY instead, so the same seed input twice is the SAME node
+// (the UuidV7 @key accepts caller-supplied ids; a duplicate insert is
+// absorbed by the write batch's idempotent race recovery). The live DB's
+// 14 identical "built the aglog CLI" acceptance activities are exactly
+// the disease this cures: fresh ids on every pass, forever.
+
+// SeedActivityID derives the deterministic id of a seeded Activity from
+// its identity: (kind, summary, produced ids, mention ids). The sets are
+// sorted — mention/argument order is not identity — and the components are
+// NUL-joined (ids cannot contain NUL; a NUL inside a summary could alias
+// identities, which the operator-driven seed path accepts deliberately).
+// The session is deliberately NOT part of the identity: a seeded event is
+// identified by WHAT it says, not which run said it — that is what makes
+// re-seeding idempotent across sessions.
+func SeedActivityID(kind, summary string, produced, mentions []string) string {
+	return hashID("Activity", kind, summary, joinSorted(produced), joinSorted(mentions))
+}
+
+// SeedKnowledgeID derives the deterministic id of a seeded Knowledge from
+// (statement, about ids). Detail is a payload, not identity; supersedes/
+// discovered_in are run-relative curation, not identity.
+func SeedKnowledgeID(statement string, about []string) string {
+	return hashID("Knowledge", statement, joinSorted(about))
+}
+
+// NameEntryID derives the deterministic id of one names-history entry
+// from its own data: (project id, name, valid_from, valid_to) — the
+// interval is part of the identity, so a name re-used in a later interval
+// is a distinct entry.
+func NameEntryID(projectID, name, validFrom, validTo string) string {
+	return hashID("NameEntry", projectID, name, validFrom, validTo)
+}
+
+// hashID derives a deterministic document id — sha256 over the NUL-joined
+// parts, hex prefix 16 — the ArtifactID convention (a 64-bit collision
+// floor is ample for per-database seed and history identities, and the
+// same shape keeps every hash-derived id in the graph uniform).
+func hashID(prefix string, parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return prefix + "/" + hex.EncodeToString(sum[:])[:16]
+}
+
+// joinSorted renders an id set order-independently: sorted copy, NUL-joined.
+func joinSorted(ids []string) string {
+	s := append([]string(nil), ids...)
+	sort.Strings(s)
+	return strings.Join(s, "\x00")
 }

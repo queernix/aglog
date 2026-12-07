@@ -305,3 +305,100 @@ func TestCollectWorkstream(t *testing.T) {
 		t.Fatal("expected not-found error")
 	}
 }
+
+// --- seed determinism (--seed: the fixture/acceptance path) ------------------
+
+// TestLogSeedIdempotent: the same seed event logged twice — even from two
+// DIFFERENT sessions — is ONE activity node (the deterministic id absorbs
+// the duplicate; the first write wins). Runtime writes stay UuidV7-honest:
+// the same event logged without --seed is a SECOND, distinct node.
+func TestLogSeedIdempotent(t *testing.T) {
+	setupCmdDB(t)
+	c := NewClient(LoadConfig())
+	logSeed := []string{"--kind", "implement", "--summary", "built the aglog CLI",
+		"--mentions", "terminusdb, go", "--artifacts", "/tmp/aglog-accept/dummy.md", "--seed"}
+
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Seed Idempotent"}); err != nil {
+		t.Fatal(err)
+	}
+	id1, found, err := ReadState()
+	if err != nil || !found {
+		t.Fatal("state")
+	}
+	_ = id1
+	// First seed write (capture the printed id via the state file).
+	if err := CmdLog(logSeed); err != nil {
+		t.Fatal(err)
+	}
+	st, _, _ := ReadState()
+	first := st.LastActivityID
+	if !strings.HasPrefix(first, "Activity/") {
+		t.Fatalf("seed activity id: %q", first)
+	}
+
+	// Second seed write FROM A DIFFERENT SESSION: the same event identity
+	// resolves to the SAME node — no duplicate is minted.
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Seed Idempotent"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdLog(logSeed); err != nil {
+		t.Fatal(err)
+	}
+	st, _, _ = ReadState()
+	if st.LastActivityID != first {
+		t.Fatalf("the same seed event twice must be the same node: %q vs %q", first, st.LastActivityID)
+	}
+	acts, err := c.Activities()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(acts) != 1 {
+		t.Fatalf("the seed path must not mint duplicates: %d activities", len(acts))
+	}
+	if acts[0].ID() != first {
+		t.Fatalf("activity id mismatch: %q vs %q", acts[0].ID(), first)
+	}
+
+	// Runtime writes stay honest: the same event WITHOUT --seed is a real,
+	// distinct second activity (two identical summaries at different times
+	// are two real activities).
+	if err := CmdLog([]string{"--kind", "implement", "--summary", "built the aglog CLI",
+		"--mentions", "terminusdb, go", "--artifacts", "/tmp/aglog-accept/dummy.md"}); err != nil {
+		t.Fatal(err)
+	}
+	acts, err = c.Activities()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(acts) != 2 {
+		t.Fatalf("runtime writes must stay UuidV7 (one per write), got %d activities", len(acts))
+	}
+	if acts[1].ID() == first {
+		t.Fatal("the runtime write must be a distinct node")
+	}
+}
+
+// TestKnowSeedIdempotent: the --seed determinism for knowledge — the same
+// lesson seeded twice is one Knowledge node.
+func TestKnowSeedIdempotent(t *testing.T) {
+	setupCmdDB(t)
+	c := NewClient(LoadConfig())
+	knowSeed := []string{"aglog test lesson", "--about", "terminusdb, go", "--seed"}
+
+	if err := CmdKnow(knowSeed); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdKnow(knowSeed); err != nil {
+		t.Fatal(err)
+	}
+	docs, err := c.KnowledgeDocs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != 1 {
+		t.Fatalf("the seed path must not mint duplicate knowledge: %d docs", len(docs))
+	}
+	if !strings.HasPrefix(docs[0].ID(), "Knowledge/") {
+		t.Fatalf("seed knowledge id: %q", docs[0].ID())
+	}
+}

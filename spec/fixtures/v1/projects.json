@@ -1,6 +1,13 @@
 [
   {
     "id": "Project/xdmod",
-    "name": "xdmod"
+    "name": "xdmod",
+    "names": [
+      {
+        "name": "XDMoD Usage Portal",
+        "valid_from": "2026-11-01T09:00:00Z",
+        "valid_to": "2026-11-20T09:00:00Z"
+      }
+    ]
   }
 ]

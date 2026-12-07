@@ -239,6 +239,42 @@ var migration003TemplateClasses = map[string]bool{"Concept": true, "Project": tr
 // replaced by their canonical (SchemaDocs) versions, and the operation
 // counts are the docs that differ (0 on a database already at head). A
 // pure simulation — writes nothing.
+
+// classDocAgainst renders one canonical class doc against a target
+// schema: Set/Optional properties whose @class is not (yet) a class in
+// that schema (and not an xsd base type) are pruned — a class-doc PUT may
+// only carry properties the target schema can already resolve (the
+// engine rejects the whole PUT otherwise, api:SchemaCheckFailure
+// not_a_class_or_base_type). This keeps migration 003's canonical
+// Concept/Project PUT legal on EVERY registry point: the canonical schema
+// is living (SchemaDocs grows with later migrations), but 003 must land
+// the schema AS OF 003 — Project.names Set<NameEntry> (migration 005) is
+// pruned until 005's CreateClass brings NameEntry, exactly as
+// co_mention was carried the day 004 landed.
+func classDocAgainst(d map[string]any, schema []map[string]any) map[string]any {
+	classes := map[string]bool{}
+	for _, s := range schema {
+		if typeOf(s) == "Class" {
+			classes[idOf(s)] = true
+		}
+	}
+	out := make(map[string]any, len(d))
+	for k, v := range d {
+		if prop, ok := v.(map[string]any); ok {
+			if cls, _ := prop["@class"].(string); cls != "" &&
+				!strings.HasPrefix(cls, "xsd:") && !classes[cls] {
+				continue // a later migration brings both the class and the property
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// migration003DryRun simulates the embedding-template commit client-side
+// (the engine cannot: a class-doc PUT is not a native migration op).
+// counts are the docs that differ (0 on a database already at head). A
+// pure simulation — writes nothing.
 func migration003DryRun(c *Client) (MigrationDryRun, error) {
 	schema, err := c.ListSchema()
 	if err != nil {
@@ -254,6 +290,7 @@ func migration003DryRun(c *Client) (MigrationDryRun, error) {
 	changed := 0
 	for i, d := range post {
 		if want, ok := canonical[idOf(d)]; ok {
+			want = classDocAgainst(want, schema)
 			if canonicalDoc(d) != canonicalDoc(want) {
 				changed++
 			}
@@ -287,6 +324,11 @@ func applyEmbeddingTemplates(c *Client) error {
 		if !ok {
 			return fmt.Errorf("migration 003: %s class not found in the schema", id)
 		}
+		// The PUT lands the schema AS OF 003 (classDocAgainst): properties
+		// whose class a later migration brings are pruned, and the
+		// staleness check compares against the pruned doc so a database
+		// already at that point lands no commit at all.
+		d = classDocAgainst(d, schema)
 		if canonicalDoc(cur) != canonicalDoc(d) {
 			stale = append(stale, d)
 		}
@@ -450,8 +492,91 @@ var migration004 = Migration{
 	},
 }
 
+// migrationOps005 is migration 005's native schema operation: the NameEntry
+// identity-history class plus the Project.names Set — probed live on
+// 12.1.0-rc5: CreateClass takes the ENTIRE class document (including the
+// @key; the UuidV7 key survives the op) and is always a weakening;
+// CreateClassProperty of a Set is pure weakening too (the migration-002/004
+// shape), so the dry-run reports zero instance operations.
+var migrationOps005 = []map[string]any{
+	{"@type": "CreateClass", "class_document": map[string]any{
+		"@type": "Class", "@id": "NameEntry", "@key": map[string]any{"@type": "UuidV7"},
+		"name":       "xsd:string",
+		"valid_from": map[string]any{"@type": "Optional", "@class": "xsd:dateTime"},
+		"valid_to":   map[string]any{"@type": "Optional", "@class": "xsd:dateTime"}}},
+	{"@type": "CreateClassProperty", "class": "Project", "property": "names",
+		"type": map[string]any{"@type": "Set", "@class": "NameEntry"}},
+}
+
+// migration005 project-names-history adds the identity-history mechanism:
+// Project.names Set<NameEntry> — one entry per PAST name with its validity
+// interval ([{name, valid_from, valid_to}], the planned Actor identity
+// set's exact shape: graph objects carry identity history as data). The
+// CURRENT name stays the `name` property (the display label); history
+// entries are closed intervals (valid_to always set). The commit log stays
+// the provenance ledger (merges/renames land as commits with author and
+// message) — the aliases ARE the identity record, and the write path
+// RESOLVES declared names against it (project.go), so a renamed-away or
+// merged-away name attaches new writes to the surviving node instead of
+// minting a fork. The schema step is state-checked, never history-checked:
+// a database that already carries the property (an idempotent init's
+// canonical class-doc PUT may have brought it along) skips the native op
+// and only writes the record.
+const migration005Description = "project-names-history: NameEntry class (name, valid_from?, valid_to?) + Project.names Set<NameEntry> — identity history as data (the aliases ARE the identity record); the write path resolves declared names against the history so renamed/merged-away names never mint a second node"
+
+var migration005 = Migration{
+	ID:          "005",
+	Description: migration005Description,
+	DryRun: func(c *Client) (MigrationDryRun, error) {
+		// State-aware (the 004 precedent): when Project.names already
+		// exists — an init-created database has it from the start, and
+		// the canonical class-doc PUT may have carried it — the engine's
+		// simulation of CreateClassProperty FAILS on the existing
+		// property, so the honest preview is zero operations over the
+		// current schema.
+		schema, err := c.ListSchema()
+		if err != nil {
+			return MigrationDryRun{}, err
+		}
+		for _, d := range schema {
+			if typeOf(d) == "Class" && idOf(d) == "Project" {
+				if _, ok := d["names"]; ok {
+					return MigrationDryRun{InstanceOperations: 0, SchemaOperations: 0, PostSchema: schema}, nil
+				}
+			}
+		}
+		return c.MigrationDryRun(migrationOps005)
+	},
+	Apply: func(c *Client) error {
+		// Step 1: the native schema op — skipped when Project.names is
+		// already in the schema (the resume rule; also the state-based
+		// skip when the canonical class-doc PUT carried it).
+		schema, err := c.ListSchema()
+		if err != nil {
+			return err
+		}
+		var project map[string]any
+		for _, d := range schema {
+			if typeOf(d) == "Class" && idOf(d) == "Project" {
+				project = d
+			}
+		}
+		if project == nil {
+			return errors.New("migration 005: Project class not found")
+		}
+		if _, ok := project["names"]; !ok {
+			if err := c.ApplyMigration(migrationOps005, "aglog",
+				"migration 005 project-names-history (schema: NameEntry + Project.names Set<NameEntry>)"); err != nil {
+				return err
+			}
+		}
+		// Step 2: the record.
+		return writeMigrationRecord(c, "005", migration005Description)
+	},
+}
+
 // migrations is the ordered, append-only registry.
-var migrations = []Migration{migration001, migration002, migration003, migration004}
+var migrations = []Migration{migration001, migration002, migration003, migration004, migration005}
 
 // migrationByID resolves one registry entry.
 func migrationByID(id string) (Migration, bool) {

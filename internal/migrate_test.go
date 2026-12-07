@@ -139,8 +139,8 @@ func legacyTestDB(t *testing.T) *Client {
 
 // TestMigrationsOrdered pins the registry: ordered, append-only, complete.
 func TestMigrationsOrdered(t *testing.T) {
-	if len(migrations) < 4 {
-		t.Fatalf("registry must carry migrations 001–004, got %d", len(migrations))
+	if len(migrations) < 5 {
+		t.Fatalf("registry must carry migrations 001–005, got %d", len(migrations))
 	}
 	for i, m := range migrations {
 		if m.ID == "" || m.Description == "" || m.DryRun == nil || m.Apply == nil {
@@ -150,15 +150,144 @@ func TestMigrationsOrdered(t *testing.T) {
 			t.Fatalf("registry out of order: %s before %s", migrations[i-1].ID, m.ID)
 		}
 	}
-	if migrations[0].ID != "001" || migrations[1].ID != "002" || migrations[2].ID != "003" || migrations[3].ID != "004" {
-		t.Fatalf("want [001 002 003 004], got [%s %s %s %s]",
-			migrations[0].ID, migrations[1].ID, migrations[2].ID, migrations[3].ID)
+	want := []string{"001", "002", "003", "004", "005"}
+	for i, id := range want {
+		if migrations[i].ID != id {
+			t.Fatalf("registry must be %v, got [%s %s %s %s %s]", want,
+				migrations[0].ID, migrations[1].ID, migrations[2].ID, migrations[3].ID, migrations[4].ID)
+		}
 	}
 	if _, ok := migrationByID("001"); !ok {
 		t.Fatal("migrationByID(001) not found")
 	}
 	if _, ok := migrationByID("999"); ok {
 		t.Fatal("migrationByID(999) must not resolve")
+	}
+}
+
+// --- migration 005: project names history -----------------------------------
+
+// TestSchemaNamesHistoryDocs pins the canonical schema shape of the
+// names-history mechanism: the NameEntry class (UuidV7-keyed — caller
+// ids allowed; name REQUIRED, valid_from/valid_to optional xsd:dateTime)
+// and Project.names Set<NameEntry>. NameEntry carries NO embedding block
+// (identifier-shaped history data, not prose — the thin-type rule).
+func TestSchemaNamesHistoryDocs(t *testing.T) {
+	var nameEntry, project map[string]any
+	for _, d := range SchemaDocs() {
+		switch idOf(d) {
+		case "NameEntry":
+			nameEntry = d
+		case "Project":
+			project = d
+		}
+	}
+	if nameEntry == nil {
+		t.Fatal("SchemaDocs must carry the NameEntry class")
+	}
+	if key, _ := nameEntry["@key"].(map[string]any); key["@type"] != "UuidV7" {
+		t.Fatalf("NameEntry must be UuidV7-keyed (caller-supplied ids allowed): %v", nameEntry["@key"])
+	}
+	if nameEntry["name"] != "xsd:string" {
+		t.Fatalf("NameEntry.name must be a REQUIRED xsd:string: %v", nameEntry["name"])
+	}
+	for _, f := range []string{"valid_from", "valid_to"} {
+		typ, _ := nameEntry[f].(map[string]any)
+		if typ["@type"] != "Optional" || typ["@class"] != "xsd:dateTime" {
+			t.Fatalf("NameEntry.%s must be Optional xsd:dateTime, got %v", f, nameEntry[f])
+		}
+	}
+	if _, ok := nameEntry["@metadata"]; ok {
+		t.Fatal("NameEntry must carry no @metadata.embedding block (thin identifier data)")
+	}
+	names, _ := project["names"].(map[string]any)
+	if names["@type"] != "Set" || names["@class"] != "NameEntry" {
+		t.Fatalf("Project.names must be Set<NameEntry>, got %v", project["names"])
+	}
+}
+
+// TestMigration005NamesHistory: a legacy-schema database migrated through
+// the registry ends with the names-history schema (init ≡
+// migrate-to-head), the native op is state-checked (re-apply is a no-op),
+// the migration record exists, and the canonical Project class doc PUT
+// (init) and the native op converge on the same schema.
+func TestMigration005NamesHistory(t *testing.T) {
+	db := fmt.Sprintf("aglog_m005_%d", timeNowNanos())
+	t.Setenv("AGLOG_DB", db)
+	c := NewClient(LoadConfig())
+	_ = c.DeleteDB()
+	t.Cleanup(func() { _ = c.DeleteDB() })
+	if err := c.CreateDB("legacy", "m005 source"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ApplySchema(legacySchemaDocs()); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, m := range migrations {
+		if m.ID == "005" {
+			continue
+		}
+		if err := m.Apply(c); err != nil {
+			t.Fatalf("migrate %s: %v", m.ID, err)
+		}
+	}
+
+	// Dry-run BEFORE apply: the engine's rehearsal gate — on a 004-head
+	// database the returned post-migration schema must equal SchemaDocs.
+	m005, ok := migrationByID("005")
+	if !ok {
+		t.Fatal("registry must carry migration 005")
+	}
+	res, err := m005.DryRun(c)
+	if err != nil {
+		t.Fatalf("005 dry-run: %v", err)
+	}
+	if !schemaDocsEqual(res.PostSchema, SchemaDocs()) {
+		t.Fatalf("005 dry-run post-schema must equal SchemaDocs:\n%s", canonicalDocs(res.PostSchema))
+	}
+
+	if err := m005.Apply(c); err != nil {
+		t.Fatalf("migrate 005: %v", err)
+	}
+
+	schema, err := c.ListSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nameEntry, project map[string]any
+	for _, d := range schema {
+		switch {
+		case typeOf(d) == "Class" && idOf(d) == "NameEntry":
+			nameEntry = d
+		case typeOf(d) == "Class" && idOf(d) == "Project":
+			project = d
+		}
+	}
+	if nameEntry == nil {
+		t.Fatal("migrated schema must carry the NameEntry class")
+	}
+	if key, _ := nameEntry["@key"].(map[string]any); key["@type"] != "UuidV7" {
+		t.Fatalf("migrated NameEntry must keep its UuidV7 key: %v", nameEntry["@key"])
+	}
+	names, _ := project["names"].(map[string]any)
+	if names["@type"] != "Set" || names["@class"] != "NameEntry" {
+		t.Fatalf("migrated Project.names must be Set<NameEntry>, got %v", project["names"])
+	}
+	applied, err := AppliedMigrations(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !applied["005"] {
+		t.Fatal("migration 005 record missing after apply")
+	}
+	// The migrated schema IS the canonical schema (init ≡ migrate-to-head).
+	if !schemaDocsEqual(schema, SchemaDocs()) {
+		t.Fatalf("migrated schema must equal SchemaDocs:\n%s", canonicalDocs(schema))
+	}
+	// State-checked re-apply: no error (the multi-commit resume rule).
+	if err := migrationByIDApply("005", c); err != nil {
+		t.Fatalf("re-apply of landed 005 must be a no-op, got: %v", err)
 	}
 }
 
@@ -172,8 +301,8 @@ func TestSchemaActorModelDocs(t *testing.T) {
 			classes++
 		}
 	}
-	if classes != 10 {
-		t.Fatalf("schema must carry 10 classes (Actor renamed + MigrationRecord added), got %d", classes)
+	if classes != 11 {
+		t.Fatalf("schema must carry 11 classes (Actor renamed + MigrationRecord added + migration 005's NameEntry), got %d", classes)
 	}
 
 	actor := findClass(t, docs, "Actor")
@@ -776,9 +905,13 @@ func TestMigration003ApplyBackfill(t *testing.T) {
 // is a client-side simulation (the schema step is a document-API PUT, not a
 // native /api/migration op — there is no engine op for class @metadata), so
 // it reports the two pending class-doc changes, zero instance operations,
-// and the COMPLETE post-migration schema — which must equal SchemaDocs()
-// (the init ≡ migrate-to-head input). On a database already at head the
-// same dry-run reports zero pending changes. Writes nothing either way.
+// and the COMPLETE post-migration schema — which must equal the canonical
+// schema AS OF 003 (SchemaDocs pruned by classDocAgainst: properties whose
+// class a later migration brings are absent until it lands — since
+// migration 005, Project.names and the NameEntry class doc are 005's to
+// add, not 003's; the full head schema is pinned by the init ≡
+// migrate-to-head gate). On a database already at head the same dry-run
+// reports zero pending changes. Writes nothing either way.
 func TestMigration003DryRunSchema(t *testing.T) {
 	// A post-002 database: 003 is pending.
 	c, _, _ := migration003SeedDB(t)
@@ -802,13 +935,37 @@ func TestMigration003DryRunSchema(t *testing.T) {
 	if dry.SchemaOperations != 2 {
 		t.Fatalf("schema_operations = %d, want 2 (the Concept + Project class docs)", dry.SchemaOperations)
 	}
-	if !schemaDocsEqual(dry.PostSchema, SchemaDocs()) {
-		t.Fatalf("post-003 schema != SchemaDocs():\nsimulated: %s\nexpected:  %s",
-			canonicalDocs(dry.PostSchema), canonicalDocs(SchemaDocs()))
+	// The expected post-003 schema: the canonical docs as 003 can land
+	// them — the Project doc pruned of names (NameEntry does not exist
+	// yet), the NameEntry class doc absent (005 creates it).
+	schema, err := c.ListSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := make([]map[string]any, 0, len(SchemaDocs()))
+	for _, d := range SchemaDocs() {
+		if idOf(d) == "NameEntry" {
+			continue // 005's class, not 003's
+		}
+		expected = append(expected, classDocAgainst(d, schema))
+	}
+	if !schemaDocsEqual(dry.PostSchema, expected) {
+		t.Fatalf("post-003 schema != SchemaDocs as of 003:\nsimulated: %s\nexpected:  %s",
+			canonicalDocs(dry.PostSchema), canonicalDocs(expected))
+	}
+	for _, d := range dry.PostSchema {
+		if idOf(d) == "Project" {
+			if _, ok := d["names"]; ok {
+				t.Fatal("003 must not carry Project.names (005's property, pruned)")
+			}
+		}
+		if idOf(d) == "NameEntry" {
+			t.Fatal("003 must not carry the NameEntry class (005 creates it)")
+		}
 	}
 	// Dry-run wrote nothing: the live schema still lacks the templates and
 	// no record landed.
-	schema, err := c.ListSchema()
+	schema, err = c.ListSchema()
 	if err != nil {
 		t.Fatal(err)
 	}

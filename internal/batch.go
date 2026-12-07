@@ -114,10 +114,18 @@ func (b *writeBatch) addActor(name, actorType string) (string, error) {
 // addProject ensures a Project in the batch (EnsureProject's semantics:
 // desc only used at creation).
 func (b *writeBatch) addProject(name, desc string) (string, error) {
-	id := "Project/" + Slugify(name)
-	if _, found, err := b.c.GetOne(id); err != nil {
+	// Identity resolution (migration 005): slug id, then current name,
+	// then names-history aliases — the writeBatch path shares
+	// EnsureProject's never-mint-twice rule, so a session declaring a
+	// renamed or merged-away name attaches to the surviving node.
+	id, err := findProject(b.c, name)
+	if err != nil {
 		return "", err
-	} else if !found {
+	}
+	if id == "" {
+		if id, err = ProjectID(name); err != nil {
+			return "", err
+		}
 		doc := map[string]any{"@type": "Project", "@id": id, "name": name, "started_at": nowUTC()}
 		if desc != "" {
 			doc["description"] = desc
@@ -215,6 +223,12 @@ func (b *writeBatch) flush(primary map[string]any, author, message string) (stri
 	if primary != nil {
 		b.add(primary)
 	}
+	// primaryID: the caller-supplied primary id (the --seed path) — the
+	// flush's identity answer when the primary already exists.
+	primaryID := ""
+	if primary != nil {
+		primaryID = str(primary, "@id")
+	}
 	docs := b.docs
 	for {
 		ids, err := b.c.Post(docs, author, message, false)
@@ -222,32 +236,7 @@ func (b *writeBatch) flush(primary map[string]any, author, message string) (stri
 			if len(ids) == 0 {
 				return "", errors.New("write batch: server returned no document ids")
 			}
-			// Co-mention derivation (comention.go): the event's mention
-			// set referenced 2+ existing projects → the canonical pair
-			// edges, minus what already exists, in one commit. Nothing
-			// to derive → no commit at all (the commit-cadence rule).
-			if len(b.coProjects) >= 2 {
-				edges := missingCoMentionEdges(b.coProjects,
-					coMentionEdgesFor(projectIDsOf(b.coProjects)))
-				if len(edges) > 0 {
-					msgs := make([]string, 0, len(edges))
-					for _, e := range edges {
-						msgs = append(msgs, coMentionEdgeString(e))
-					}
-					if err := applyCoMentionEdges(b.c, edges, author,
-						"derive co_mention: "+strings.Join(msgs, ", ")); err != nil {
-						return "", err
-					}
-				}
-			}
-			for _, f := range b.pending {
-				if err := f(); err != nil {
-					return "", err
-				}
-			}
-			// The primary is the array's last document, so its id is the
-			// last one.
-			return ids[len(ids)-1], nil
+			return b.landed(ids, primaryID, author, message)
 		}
 		if !errors.Is(err, ErrDuplicateDocument) {
 			return "", err
@@ -277,6 +266,50 @@ func (b *writeBatch) flush(primary map[string]any, author, message string) (stri
 			// resolve; surface the original duplicate error.
 			return "", err
 		}
+		if len(missing) == 0 && primaryID != "" {
+			// Every batched id already exists and the primary carries a
+			// caller id: the idempotent SEED rediscovery — the same seed
+			// event re-played against the same database. The winner IS
+			// the caller's own prior write; treat the batch as landed
+			// (every closure below is an upsert or a no-op).
+			return b.landed([]string{primaryID}, primaryID, author, message)
+		}
 		docs = missing
 	}
+}
+
+// landed is the flush's success tail: the co-mention derivation, the
+// pending residual closures, and the flush's identity answer — the
+// caller-supplied primary id when there is one (the seed path; a seeded
+// primary that already exists is never re-POSTed, so no server echo can
+// carry it), else the last POSTed id (the primary is the array's last
+// document, so its id is the last one).
+func (b *writeBatch) landed(ids []string, primaryID, author, message string) (string, error) {
+	// Co-mention derivation (comention.go): the event's mention set
+	// referenced 2+ existing projects → the canonical pair edges, minus
+	// what already exists, in one commit. Nothing to derive → no commit
+	// at all (the commit-cadence rule).
+	if len(b.coProjects) >= 2 {
+		edges := missingCoMentionEdges(b.coProjects,
+			coMentionEdgesFor(projectIDsOf(b.coProjects)))
+		if len(edges) > 0 {
+			msgs := make([]string, 0, len(edges))
+			for _, e := range edges {
+				msgs = append(msgs, coMentionEdgeString(e))
+			}
+			if err := applyCoMentionEdges(b.c, edges, author,
+				"derive co_mention: "+strings.Join(msgs, ", ")); err != nil {
+				return "", err
+			}
+		}
+	}
+	for _, f := range b.pending {
+		if err := f(); err != nil {
+			return "", err
+		}
+	}
+	if primaryID != "" {
+		return primaryID, nil
+	}
+	return ids[len(ids)-1], nil
 }

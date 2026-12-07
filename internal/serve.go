@@ -24,18 +24,47 @@ func errorEnvelope(code, msg string) map[string]any {
 }
 
 // proj is the /projects wire DTO (spec §3.2); the handler and the
-// conformance fixtures (spec §3.3) share this one construction.
+// conformance fixtures (spec §3.3) share this one construction. Names is
+// the materialized identity history (migration 005): one entry per PAST
+// name with its validity interval, entry order = the order the project's
+// names set references them (chronological by construction: rename/merge
+// append). The CURRENT name is the live `name` label; the set carries
+// closed intervals only.
 type proj struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID    string          `json:"id"`
+	Name  string          `json:"name"`
+	Names []projNameEntry `json:"names"`
+}
+
+// projNameEntry materializes one NameEntry in the /projects payload.
+type projNameEntry struct {
+	Name      string `json:"name"`
+	ValidFrom string `json:"valid_from,omitempty"`
+	ValidTo   string `json:"valid_to,omitempty"`
 }
 
 // buildProjectsList maps every project to the wire DTO, sorted by name
-// ascending (the API's only ordering guarantee).
-func buildProjectsList(projects []Project) []proj {
+// ascending (the API's only ordering guarantee). entries is the store's
+// NameEntry listing (c.NameEntriesAt(ref)); a names reference without a
+// materialized document is skipped (a store cannot hold half a document).
+func buildProjectsList(projects []Project, entries []NameEntry) []proj {
+	byID := make(map[string]NameEntry, len(entries))
+	for _, e := range entries {
+		byID[e.ID()] = e
+	}
 	out := []proj{}
 	for _, p := range projects {
-		out = append(out, proj{ID: p.ID(), Name: p.Name()})
+		names := make([]projNameEntry, 0, len(p.Names()))
+		for _, id := range p.Names() {
+			if e, ok := byID[id]; ok {
+				names = append(names, projNameEntry{
+					Name:      e.Name(),
+					ValidFrom: e.ValidFrom(),
+					ValidTo:   e.ValidTo(),
+				})
+			}
+		}
+		out = append(out, proj{ID: p.ID(), Name: p.Name(), Names: names})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -199,7 +228,14 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 			writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
 			return
 		}
-		writeJSON(w, buildProjectsList(projects))
+		// The names history materializes with the listing (one read per
+		// request — the entries listing is per-database, not per-project).
+		entries, err := c.NameEntriesAt(ref)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
+			return
+		}
+		writeJSON(w, buildProjectsList(projects, entries))
 	}))
 
 	mux.HandleFunc("GET /api/v1/timeline", auth(func(w http.ResponseWriter, r *http.Request) {
