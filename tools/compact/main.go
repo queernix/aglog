@@ -27,7 +27,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/queernix/aglog/internal"
+	"github.com/upenn/aglog/internal"
 )
 
 func main() {
