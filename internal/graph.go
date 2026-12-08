@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"os"
+	"sort"
 )
 
 type Node struct {
@@ -188,25 +189,73 @@ func BuildGraph(actors []Actor, projects []Project, sessions []Session, activiti
 type GraphOptions struct {
 	Days      int    // 0 = all time
 	ProjectID string // "" = all projects
-	Ref       string // "" = head; else a commit id pinning the read (M2.12)
+	Ref       string // "" = head (resolved once for a consistent snapshot); else a commit id pinning the read (M2.12)
 }
 
-// FetchGraph collects the document graph as node-link JSON via a single WOQL
+// FetchGraph collects the document graph as node-link JSON via a main WOQL
 // pattern query with the project/days filters pushed down server-side: one
 // Or-branch per document type (rdf:type + ReadDocument), the project scope
 // expressed as join triples on the session→activity→discovered_in chain,
-// and the days window as a Gte over a typed xsd:dateTime cutoff. One round
-// trip replaces the seven Lists + client-side filtering. Single data path
-// for `aglog graph` and the Desktop API; the GraphJSON contract is unchanged.
+// and the days window as a Gte over a typed xsd:dateTime cutoff. The main
+// read is one round trip replacing the seven Lists + client-side filtering.
+// Single data path for `aglog graph` and the Desktop API; the GraphJSON
+// contract is unchanged.
+//
+// Project-scoped artifact reachability is the one piece that cannot live in
+// the main query: a WOQL Path enumerates simple paths, which explodes on
+// dense/cyclic object graphs. FetchGraph first resolves the artifact closure
+// with a constant-round-trip probe (one Artifact-typed seed query + one
+// all-artifact-edges query, then a local BFS), then the main query filters
+// artifacts with a Member over those ids.
+//
+// Snapshot consistency: when opts.Ref is empty the head commit is resolved
+// ONCE here and every query (seed, edges, main) is pinned to that commit, so
+// concurrent writes cannot mix commits. A non-empty opts.Ref is used as-is.
 func FetchGraph(c *Client, opts GraphOptions) (GraphJSON, error) {
+	return fetchGraph(opts, c.HeadCommit, c.woqlBindingsAt)
+}
+
+// graphQueryFunc runs one WOQL pattern query at ref ("" = head) and returns
+// raw solution bindings. It is the injection seam for snapshot and
+// query-count tests.
+type graphQueryFunc func(query map[string]any, ref string) ([]map[string]any, error)
+
+// fetchGraph is the testable FetchGraph core: head resolves the snapshot
+// commit and query executes every read (seed, edges, main).
+func fetchGraph(opts GraphOptions, head func() (string, error), query graphQueryFunc) (GraphJSON, error) {
 	cutoff := ""
 	if opts.Days > 0 {
 		cutoff = timeNowUTCAddDays(-opts.Days)
 	}
-	docs, err := c.woqlDocsAt(graphWoqlQuery(opts, cutoff), opts.Ref)
+	// Resolve the head commit once, before any read, and pin the whole
+	// multi-query graph snapshot to it. An explicit Ref stays as-is.
+	ref := opts.Ref
+	if ref == "" {
+		resolved, err := head()
+		if err != nil {
+			return GraphJSON{}, err
+		}
+		ref = resolved
+	}
+	var artifactClosure []string
+	if opts.ProjectID != "" {
+		var err error
+		artifactClosure, err = resolveArtifactClosureWith(query, opts.ProjectID, ref)
+		if err != nil {
+			return GraphJSON{}, err
+		}
+	}
+	bindings, err := query(graphWoqlQuery(opts, cutoff, artifactClosure), ref)
 	if err != nil {
 		return GraphJSON{}, err
 	}
+	return buildGraphFromDocs(woqlDocsFromBindings(bindings)), nil
+}
+
+// buildGraphFromDocs parses the document bindings into typed documents and
+// flattens them into the node-link wire shape. Split out of FetchGraph so
+// tests can run the same assembly over a legacy/reference query's bindings.
+func buildGraphFromDocs(docs []map[string]any) GraphJSON {
 	var actors []Actor
 	var projects []Project
 	var sessions []Session
@@ -239,7 +288,7 @@ func FetchGraph(c *Client, opts GraphOptions) (GraphJSON, error) {
 		}
 	}
 	return BuildGraph(actors, projects, sessions, activities, knowledge, concepts, artifacts,
-		repositories, identityEntries), nil
+		repositories, identityEntries)
 }
 
 // graphWoqlQuery builds the FetchGraph pattern query. Filter semantics are
@@ -256,7 +305,8 @@ func FetchGraph(c *Client, opts GraphOptions) (GraphJSON, error) {
 // They are scoped to the project's own linked subgraph:
 //   - Concept: an in-scope Activity mentions it OR in-scope Knowledge is
 //     about it
-//   - Artifact: the same linked-to-in-scope rule (produced/mentions/about)
+//   - Artifact: the resolved object-closure id set (direct seeds plus the
+//     unbounded references|part_of reachability), as a Member filter
 //   - Repository: the scoped project's repositories rel and/or an in-scope
 //     artifact's repository rel
 //   - Actor: in-scope sessions' actor rel plus their operated_by owners (so
@@ -269,7 +319,21 @@ func FetchGraph(c *Client, opts GraphOptions) (GraphJSON, error) {
 // branches only (spec: days limits Activity/Knowledge nodes) — so untyped
 // nodes are not windowed. All Projects (ProjectID == "") leaves every
 // branch unconditional, unchanged.
-func graphWoqlQuery(opts GraphOptions, cutoff string) map[string]any {
+//
+// artifactClosure is the resolved id set from resolveArtifactClosure; it is
+// ignored for All-Projects. graphWoqlQueryWithArtifactScope is the test seam
+// for substituting the legacy path-based scope.
+func graphWoqlQuery(opts GraphOptions, cutoff string, artifactClosure []string) map[string]any {
+	return graphWoqlQueryWithArtifactScope(opts, cutoff, func(v, _ string) map[string]any {
+		return graphArtifactScope(v, artifactClosure)
+	})
+}
+
+// graphWoqlQueryWithArtifactScope builds the query with an injected artifact
+// scope function. Production uses the resolved-closure Member condition;
+// tests use it to run the legacy PathPlus scope against the same fixtures and
+// prove node-set equivalence.
+func graphWoqlQueryWithArtifactScope(opts GraphOptions, cutoff string, artifactScope func(v, projectID string) map[string]any) map[string]any {
 	var sessConds, actConds, knConds []map[string]any
 	var actorConds, projectConds, conceptConds, artifactConds, repoConds, identityConds []map[string]any
 	if opts.ProjectID != "" {
@@ -299,15 +363,14 @@ func graphWoqlQuery(opts GraphOptions, cutoff string) map[string]any {
 				graphScopeKnowledge("CK", "CKA", "CKS", p)),
 		))
 
-		// Artifact: the linked-to-in-scope rule PLUS the external-object
-		// graph closure (migration 007). Direct seeds are produced/mentions/
-		// about (the pre-007 rule), Activity.references, and
-		// Knowledge.references from in-scope activities/knowledge. From
-		// those seed artifacts, WOQL PathPlus(references|part_of) pulls the
-		// transitive object closure (instance -> AMI/role/account, role ->
-		// policy), so a referenced object arrives with its dependency
-		// subgraph while the other project's objects stay excluded.
-		artifactConds = append(artifactConds, graphArtifactScope("D", p))
+		// Artifact: the resolved object-closure id set (migration 007).
+		// Direct seeds are produced/mentions/about (the pre-007 rule),
+		// Activity.references, and Knowledge.references from in-scope
+		// activities/knowledge; the closure adds everything reachable from
+		// those seeds over references|part_of. The closure is resolved before
+		// this query is built (resolveArtifactClosure), so the branch is one
+		// Member filter — no PathPlus simple-path enumeration.
+		artifactConds = append(artifactConds, artifactScope("D", p))
 
 		// Repository: the scoped project's repositories rel, plus the
 		// repository of any in-scope artifact (direct references and the
@@ -317,7 +380,7 @@ func graphWoqlQuery(opts GraphOptions, cutoff string) map[string]any {
 			woqlTriple(woqlNodeConst(p), woqlNodeConst("repositories"), woqlValueVar("D")),
 			woqlAnd(
 				woqlTriple(woqlNodeVar("RA"), woqlNodeConst("repository"), woqlValueVar("D")),
-				graphArtifactScope("RA", p),
+				artifactScope("RA", p),
 			),
 		))
 
@@ -410,6 +473,11 @@ func graphScopeAnd(link map[string]any, scope []map[string]any) map[string]any {
 // Knowledge.references from in-scope activities/knowledge. The variable
 // prefix v keeps every join variable distinct per invocation (WOQL
 // variables join globally within a conjunction).
+//
+// NOTE: mentions/about are Concept-valued in the schema, so this raw
+// linked-to-in-scope relation is NOT by itself an artifact seed. Callers
+// resolving artifact reachability must use graphArtifactSeed, which adds
+// the Artifact type constraint.
 func graphArtifactDirect(v, projectID string) map[string]any {
 	return woqlOr(
 		graphScopeAnd(
@@ -430,29 +498,126 @@ func graphArtifactDirect(v, projectID string) map[string]any {
 	)
 }
 
-// graphArtifactScope is the complete project-scoped artifact condition:
-// the direct in-scope artifacts plus the transitive object closure over
-// references|part_of (migration 007). The closure starts from a directly
-// in-scope seed artifact (a distinct variable, v+"OS") and walks one or more
-// edges — PathPlus — so a referenced EC2 instance pulls its AMI, role and
-// account, and the role's policy. Path is cycle-safe; the closure is
-// unbounded (no artificial hop limit). It is a REACHABILITY rule, not an
-// ownership rule: an object linked into two projects appears in both, while
-// an unlinked object in another project stays excluded.
-func graphArtifactScope(v, projectID string) map[string]any {
-	seed := v + "OS"
-	return woqlOr(
+// graphArtifactSeed is the direct artifact seed relation constrained to
+// Artifact-typed objects. graphArtifactDirect includes mentions/about,
+// which are Concept-valued, so without this isa constraint Concept ids
+// would enter the closure. The constraint is the same rdf:type mechanism
+// woqlDocBranch uses.
+func graphArtifactSeed(v, projectID string) map[string]any {
+	return woqlAnd(
 		graphArtifactDirect(v, projectID),
-		woqlAnd(
-			graphArtifactDirect(seed, projectID),
-			woqlPath(
-				woqlValueVar(seed),
-				woqlPathPlus(woqlPathOr(
-					woqlPathPredicate("references"),
-					woqlPathPredicate("part_of"),
-				)),
-				woqlValueVar(v),
-			),
+		woqlTriple(woqlNodeVar(v), woqlNodeConst("rdf:type"), woqlNodeConst("@schema:Artifact")),
+	)
+}
+
+// graphArtifactScope is the complete project-scoped artifact condition: the
+// resolved object-closure id set (direct in-scope seeds plus everything
+// reachable from them over references|part_of, migration 007) as one Member
+// filter. The closure is computed by resolveArtifactClosure before the query
+// is built, so this is a set-membership test — no PathPlus simple-path
+// enumeration. It is a REACHABILITY rule, not an ownership rule: an object
+// linked into two projects appears in both, while an unlinked object in
+// another project stays excluded.
+func graphArtifactScope(v string, closure []string) map[string]any {
+	return woqlMember(woqlNodeVar(v), woqlNodeValueList(closure))
+}
+
+// resolveArtifactClosure computes the project-scoped artifact reachability
+// set with a constant-round-trip closure (3 WOQL queries total, independent
+// of graph diameter):
+//  1. one query for the directly-in-scope, Artifact-typed seed ids
+//     (graphArtifactSeed);
+//  2. one query for every Artifact→Artifact references|part_of edge in the
+//     database (graphArtifactEdges);
+//  3. a local BFS from the seeds over the resulting adjacency map, returned
+//     as the sorted, deduped id set (seeds included) for the main graph
+//     query's Member filter.
+//
+// This is the same unbounded, cycle-safe reachability the old
+// PathPlus(PathOr(references, part_of)) scope expressed, without enumerating
+// simple paths and without one probe per frontier. ref pins both probes to
+// the same commit as the main read (FetchGraph resolves it once).
+//
+// TRADEOFF: the edge query transfers O(E) rows — every artifact edge in the
+// database, not only the scoped project's — so payload grows with total
+// artifact-edge count. In exchange the round-trip count is constant, which
+// is the right shape for high-latency backends and dense/deep graphs. A
+// project-scoped edge query would cut payload at the cost of a more complex
+// scope join and is deliberately not done here.
+func resolveArtifactClosure(c *Client, projectID, ref string) ([]string, error) {
+	return resolveArtifactClosureWith(c.woqlBindingsAt, projectID, ref)
+}
+
+// resolveArtifactClosureWith is the injectable resolver used by the
+// snapshot/query-count tests.
+func resolveArtifactClosureWith(query graphQueryFunc, projectID, ref string) ([]string, error) {
+	seedBindings, err := query(graphArtifactSeed("Seed", projectID), ref)
+	if err != nil {
+		return nil, err
+	}
+	seeds := make([]string, 0, len(seedBindings))
+	for _, b := range seedBindings {
+		if id := woqlNodeString(b["Seed"]); id != "" {
+			seeds = append(seeds, id)
+		}
+	}
+	edgeBindings, err := query(graphArtifactEdges(), ref)
+	if err != nil {
+		return nil, err
+	}
+	adj := make(map[string][]string, len(edgeBindings))
+	for _, b := range edgeBindings {
+		from, to := woqlNodeString(b["From"]), woqlNodeString(b["To"])
+		if from != "" && to != "" {
+			adj[from] = append(adj[from], to)
+		}
+	}
+	return artifactClosureBFS(seeds, adj), nil
+}
+
+// artifactClosureBFS is the pure reachability core: the seeds plus every id
+// reachable by following adjacency edges, sorted and deduped so the
+// generated Member list is deterministic. The seen set makes it cycle-safe
+// and unbounded (no hop limit); edges from ids outside the seed reach are
+// never visited, which is the no-cross-project-leak rule.
+func artifactClosureBFS(seeds []string, adj map[string][]string) []string {
+	seen := make(map[string]bool, len(seeds))
+	queue := make([]string, 0, len(seeds))
+	for _, id := range seeds {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			queue = append(queue, id)
+		}
+	}
+	for head := 0; head < len(queue); head++ {
+		for _, next := range adj[queue[head]] {
+			if next != "" && !seen[next] {
+				seen[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+	closure := make([]string, 0, len(seen))
+	for id := range seen {
+		closure = append(closure, id)
+	}
+	sort.Strings(closure)
+	return closure
+}
+
+// graphArtifactEdges binds From/To to every Artifact→Artifact
+// references|part_of edge in ONE query, with both endpoints type-constrained
+// to Artifact (the same rdf:type mechanism as woqlDocBranch). Activity and
+// Knowledge references are deliberately excluded: only artifact-to-artifact
+// edges extend the closure. The client turns these rows into an adjacency
+// map for the BFS — one round trip regardless of edge count or diameter.
+func graphArtifactEdges() map[string]any {
+	return woqlAnd(
+		woqlTriple(woqlNodeVar("From"), woqlNodeConst("rdf:type"), woqlNodeConst("@schema:Artifact")),
+		woqlTriple(woqlNodeVar("To"), woqlNodeConst("rdf:type"), woqlNodeConst("@schema:Artifact")),
+		woqlOr(
+			woqlTriple(woqlNodeVar("From"), woqlNodeConst("references"), woqlValueVar("To")),
+			woqlTriple(woqlNodeVar("From"), woqlNodeConst("part_of"), woqlValueVar("To")),
 		),
 	)
 }
