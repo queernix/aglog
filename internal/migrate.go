@@ -718,8 +718,165 @@ var migration006 = Migration{
 	},
 }
 
+// migration007 flexible-artifact (user-directed 2026-12-08): make Artifact
+// the generic external-object envelope — an AWS EC2 instance/IAM
+// role/account/AMI, a file, a commit, a future domain's object — without a
+// new top-level class or inheritance. Native schema ops:
+//   - MoveClassProperty Artifact.path -> Artifact.locator (required
+//     xsd:string; instance values preserved, so every existing artifact
+//     keeps its identity and its data),
+//   - Artifact.label Optional<xsd:string>, Artifact.properties
+//     Optional<sys:JSON> (arbitrary JSON — the v12 free-form JSON property
+//     type, queryable with WOQL dot()), Artifact.references Set<Artifact>,
+//     Artifact.part_of Optional<Artifact>,
+//   - Activity.references Set<Artifact> and Knowledge.references
+//     Set<Artifact>: the external-object inbound edges.
+//
+// State-checked/idempotent: the op list is filtered against the live
+// schema, so a canonical class-doc PUT (init) or a partially-applied
+// database only gets the missing operations, and a fully-007 schema is a
+// zero-op preview. All ops land in ONE native migration commit (atomic,
+// instance-preserving); the dry-run is the engine's own verbose
+// simulation, so `aglog migrate 007 --dry-run` reports the true
+// instance/schema operation counts and post-schema.
+const migration007Description = "flexible-artifact: Artifact.path -> locator (native MoveClassProperty, data-preserving) + label/properties(sys:JSON)/references Set<Artifact>/part_of Optional<Artifact> + Activity.references/Knowledge.references Set<Artifact>; the generic external-object envelope (AWS EC2/IAM/accounts/AMIs, future domains), no new class and no inheritance"
+
+// migrationOps007 is the canonical full op list. migration007OpsFor filters
+// it to the operations the target schema actually needs, so the same list
+// serves the fresh 006 -> 007 migration and idempotent resumes.
+var migrationOps007 = []map[string]any{
+	{"@type": "MoveClassProperty", "class": "Artifact", "from": "path", "to": "locator"},
+	{"@type": "CreateClassProperty", "class": "Artifact", "property": "label",
+		"type": map[string]any{"@type": "Optional", "@class": "xsd:string"}},
+	{"@type": "CreateClassProperty", "class": "Artifact", "property": "properties",
+		"type": map[string]any{"@type": "Optional", "@class": "sys:JSON"}},
+	{"@type": "CreateClassProperty", "class": "Artifact", "property": "references",
+		"type": map[string]any{"@type": "Set", "@class": "Artifact"}},
+	{"@type": "CreateClassProperty", "class": "Artifact", "property": "part_of",
+		"type": map[string]any{"@type": "Optional", "@class": "Artifact"}},
+	{"@type": "CreateClassProperty", "class": "Activity", "property": "references",
+		"type": map[string]any{"@type": "Set", "@class": "Artifact"}},
+	{"@type": "CreateClassProperty", "class": "Knowledge", "property": "references",
+		"type": map[string]any{"@type": "Set", "@class": "Artifact"}},
+}
+
+// schemaClass returns the Class document with the given id (or nil).
+func schemaClass(schema []map[string]any, id string) map[string]any {
+	for _, d := range schema {
+		if typeOf(d) == "Class" && idOf(d) == id {
+			return d
+		}
+	}
+	return nil
+}
+
+// schemaHas007 reports whether the schema already carries migration 007's
+// complete shape: Artifact.locator (and no legacy path) + all four new
+// Artifact properties, and Activity/Knowledge.references.
+func schemaHas007(schema []map[string]any) bool {
+	artifact := schemaClass(schema, "Artifact")
+	activity := schemaClass(schema, "Activity")
+	knowledge := schemaClass(schema, "Knowledge")
+	if artifact == nil || activity == nil || knowledge == nil {
+		return false
+	}
+	if _, path := artifact["path"]; path {
+		return false
+	}
+	for _, p := range []string{"locator", "label", "properties", "references", "part_of"} {
+		if _, ok := artifact[p]; !ok {
+			return false
+		}
+	}
+	_, aRefs := activity["references"]
+	_, kRefs := knowledge["references"]
+	return aRefs && kRefs
+}
+
+// migration007OpsFor filters the canonical op list against the target
+// schema. The MoveClassProperty is emitted only while the legacy `path`
+// exists (and locator does not); CreateClassProperty only for an absent
+// property. Unexpected shapes (no path and no locator, or both) are a hard
+// error rather than a guessed repair.
+func migration007OpsFor(schema []map[string]any) ([]map[string]any, error) {
+	artifact := schemaClass(schema, "Artifact")
+	activity := schemaClass(schema, "Activity")
+	knowledge := schemaClass(schema, "Knowledge")
+	if artifact == nil || activity == nil || knowledge == nil {
+		return nil, errors.New("migration 007 presupposes the Artifact, Activity and Knowledge classes (migrations 001-003)")
+	}
+	_, hasPath := artifact["path"]
+	_, hasLocator := artifact["locator"]
+	switch {
+	case hasPath && hasLocator:
+		return nil, errors.New("migration 007: Artifact carries both path and locator — refusing to guess which is authoritative")
+	case !hasPath && !hasLocator:
+		return nil, errors.New("migration 007: Artifact carries neither path nor locator — cannot rename")
+	}
+	ops := make([]map[string]any, 0, len(migrationOps007))
+	for _, op := range migrationOps007 {
+		switch op["@type"] {
+		case "MoveClassProperty":
+			if hasPath {
+				ops = append(ops, op)
+			}
+		case "CreateClassProperty":
+			class := schemaClass(schema, op["class"].(string))
+			prop := op["property"].(string)
+			if class == nil {
+				return nil, fmt.Errorf("migration 007: class %s is absent", op["class"])
+			}
+			if _, exists := class[prop]; !exists {
+				ops = append(ops, op)
+			}
+		}
+	}
+	return ops, nil
+}
+
+var migration007 = Migration{
+	ID:          "007",
+	Description: migration007Description,
+	DryRun: func(c *Client) (MigrationDryRun, error) {
+		schema, err := c.ListSchema()
+		if err != nil {
+			return MigrationDryRun{}, err
+		}
+		if schemaHas007(schema) {
+			return MigrationDryRun{InstanceOperations: 0, SchemaOperations: 0, PostSchema: schema}, nil
+		}
+		ops, err := migration007OpsFor(schema)
+		if err != nil {
+			return MigrationDryRun{}, err
+		}
+		if len(ops) == 0 {
+			return MigrationDryRun{InstanceOperations: 0, SchemaOperations: 0, PostSchema: schema}, nil
+		}
+		return c.MigrationDryRun(ops)
+	},
+	Apply: func(c *Client) error {
+		schema, err := c.ListSchema()
+		if err != nil {
+			return err
+		}
+		if !schemaHas007(schema) {
+			ops, err := migration007OpsFor(schema)
+			if err != nil {
+				return err
+			}
+			if len(ops) > 0 {
+				if err := c.ApplyMigration(ops, "aglog",
+					"migration 007 flexible-artifact (Artifact.locator + label/properties/references/part_of; Activity/Knowledge.references)"); err != nil {
+					return err
+				}
+			}
+		}
+		return writeMigrationRecord(c, "007", migration007Description)
+	},
+}
+
 // migrations is the ordered, append-only registry.
-var migrations = []Migration{migration001, migration002, migration003, migration004, migration005, migration006}
+var migrations = []Migration{migration001, migration002, migration003, migration004, migration005, migration006, migration007}
 
 // migrationByID resolves one registry entry.
 func migrationByID(id string) (Migration, bool) {

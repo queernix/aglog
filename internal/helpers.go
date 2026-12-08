@@ -169,19 +169,20 @@ func EnsureConcepts(c *Client, labels []string) ([]string, error) {
 	return ids, nil
 }
 
-// EnsureArtifact returns the Artifact id, creating it when absent.
-func EnsureArtifact(c *Client, path, kind string) (string, error) {
-	id := ArtifactID(path)
+// EnsureArtifact returns the Artifact id, creating it when absent. The
+// locator is the identity input (ArtifactID is sha256(locator)[:16]).
+func EnsureArtifact(c *Client, locator, kind string) (string, error) {
+	id := ArtifactID(locator)
 	_, found, err := c.GetOne(id)
 	if err != nil {
 		return "", err
 	}
 	if !found {
-		doc := map[string]any{"@type": "Artifact", "@id": id, "path": path, "at": nowUTC()}
+		doc := map[string]any{"@type": "Artifact", "@id": id, "locator": locator, "at": nowUTC()}
 		if kind != "" {
 			doc["kind"] = kind
 		}
-		if _, err := c.Post([]map[string]any{doc}, "aglog", "ensure artifact "+path, false); err != nil {
+		if _, err := c.Post([]map[string]any{doc}, "aglog", "ensure artifact "+locator, false); err != nil {
 			if _, won := createRaceDoc(c, id, err); !won {
 				return "", err
 			}

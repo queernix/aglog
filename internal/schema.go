@@ -28,8 +28,8 @@ package internal
 // Embedding coverage (migration 003): the four PROSE classes embed —
 // Activity (summary + detail), Knowledge (statement + detail), Concept
 // (label + description) and Project (name + description). The thin
-// identifier classes — Actor, Session, Artifact, Repository — deliberately
-// carry NO block: their embeddable text is names, paths and session ids
+// Thin identifier classes — Actor, Session, Artifact, Repository — deliberately
+// carry NO block: their embeddable text is names, locators and session ids
 // that embed to near-arbitrary vectors carrying no semantic signal, and
 // those vectors also degrade the PCA basis of the client's 3D projection
 // (the accepted coverage analysis — plan Task 21, "Embedding coverage
@@ -158,6 +158,11 @@ func SchemaDocs() []map[string]any {
 			"mentions":   set("Concept"),
 			"produced":   set("Artifact"),
 			"related_to": set("Activity"),
+			// references (migration 007): the external-object artifacts this
+			// activity is ABOUT — the flexible Artifact envelope's inbound
+			// edge (AWS instance/role/account/AMI, future domains). Distinct
+			// from `produced` (what the activity created).
+			"references": set("Artifact"),
 			// Structured outcome (Task 18f): ok|failed|blocked — the
 			// queryable success/failure record (CLI-whitelisted).
 			"outcome": opt("xsd:string"),
@@ -184,18 +189,40 @@ func SchemaDocs() []map[string]any {
 			"at":            "xsd:dateTime",
 			"discovered_in": opt("Activity"),
 			"about":         set("Concept"),
-			"supersedes":    opt("Knowledge"),
+			// references (migration 007): the external-object artifacts this
+			// knowledge is about — the flexible Artifact envelope's inbound
+			// edge (distinct from `about`, the Concept set).
+			"references": set("Artifact"),
+			"supersedes": opt("Knowledge"),
 			"@metadata": embedding(
 				"query($id: ID){ Knowledge(id: $id) { statement detail } }",
 				"{{statement}}. {{detail}}")},
 
 		{"@type": "Class", "@id": "Artifact", "@key": key,
-			"path":       "xsd:string",
-			"kind":       opt("xsd:string"),
+			// locator (migration 007, renamed from `path` by native
+			// MoveClassProperty): the stable address of the external object.
+			// ArtifactID is sha256(locator)[:16], so ARNs and other stable
+			// locators are stable ids by construction.
+			"locator": "xsd:string",
+			"kind":    opt("xsd:string"),
+			// label (migration 007): optional human display name. The
+			// namespaced `kind` stays the type discriminator.
+			"label": opt("xsd:string"),
+			// properties (migration 007): arbitrary JSON (sys:JSON) — the
+			// engine's free-form JSON property type (v12), queryable with
+			// WOQL dot(). Distinct from the class-shaped schema: the
+			// envelope stays one class for every external domain.
+			"properties": opt("sys:JSON"),
+			// references (migration 007): Set of related external objects
+			// (instance -> AMI/role); part_of: single containment edge
+			// (instance -> account). The graph's object closure walks
+			// references|part_of transitively.
+			"references": set("Artifact"),
+			"part_of":    opt("Artifact"),
 			"at":         "xsd:dateTime",
 			"repository": opt("Repository"),
 			// Commit pinning (Task 18f): the repo state this artifact
-			// captures (path = hash, commit = hash for commit artifacts).
+			// captures (locator = path, commit = hash for commit artifacts).
 			"commit": opt("xsd:string")},
 
 		// Repository is the first-class repository node (plan Task 18e): the

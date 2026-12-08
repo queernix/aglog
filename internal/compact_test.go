@@ -77,7 +77,7 @@ func replayFixture(t *testing.T) *Client {
 	}
 	artID := ArtifactID("tools/compact/main.go")
 	post(map[string]any{
-		"@type": "Artifact", "@id": artID, "path": "tools/compact/main.go",
+		"@type": "Artifact", "@id": artID, "locator": "tools/compact/main.go",
 		"kind": "code", "at": nowUTC(), "commit": "a1b2c3d",
 		"repository": "Repository/compact-fixture-repo",
 	}, "aglog", "ensure artifact tools/compact/main.go")

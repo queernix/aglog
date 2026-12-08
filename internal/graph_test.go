@@ -539,7 +539,7 @@ func TestBuildGraphRepository(t *testing.T) {
 	sessions := []Session{parseSession(map[string]any{"@id": "Session/s1", "actor": "Actor/hermes",
 		"project": "Project/p1", "started_at": "2026-12-01T09:00:00Z", "repository": "Repository/aglog"})}
 	artifacts := []Artifact{parseArtifact(map[string]any{"@id": "Artifact/a1",
-		"path": "64a61b1", "at": "2026-12-01T10:00:00Z", "repository": "Repository/aglog"})}
+		"locator": "64a61b1", "at": "2026-12-01T10:00:00Z", "repository": "Repository/aglog"})}
 	repositories := []Repository{parseRepository(map[string]any{"@id": "Repository/aglog",
 		"name": "aglog", "remote": "https://example.com/aglog.git"})}
 	g := BuildGraph(nil, projects, sessions, nil, nil, nil, artifacts, repositories, nil)
@@ -694,14 +694,47 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 		cKn[0]["object"].(map[string]any)["variable"] != "D" {
 		t.Fatalf("concept knowledge disjunct must be (knowledge about D): %v", cKn)
 	}
-	// artifact branch: Or(produced, mentions, about)
+	// artifact branch (migration 007): Or(direct in-scope, transitive closure).
 	artifactBranch := branchConds(6)
 	if len(artifactBranch) != 3 {
 		t.Fatalf("artifact branch must carry scope conditions: %v", artifactBranch)
 	}
 	artifactOr := artifactBranch[1]["or"].([]map[string]any)
-	if len(artifactOr) != 3 {
-		t.Fatalf("artifact branch must have 3 disjuncts: %v", artifactOr)
+	if len(artifactOr) != 2 {
+		t.Fatalf("artifact branch must have direct + closure disjuncts: %v", artifactOr)
+	}
+	direct := artifactOr[0]["or"].([]map[string]any)
+	wantPred := []string{"produced", "mentions", "about", "references", "references"}
+	if len(direct) != len(wantPred) {
+		t.Fatalf("artifact direct scope must have %d disjuncts: %v", len(wantPred), direct)
+	}
+	for i, want := range wantPred {
+		and := direct[i]["and"].([]map[string]any)
+		triple := and[0]
+		if triple["predicate"].(map[string]any)["node"] != want ||
+			triple["object"].(map[string]any)["variable"] != "D" {
+			t.Fatalf("artifact direct disjunct %d must be (? %s D): %v", i, want, direct[i])
+		}
+	}
+	closure := artifactOr[1]["and"].([]map[string]any)
+	if len(closure) != 2 || closure[1]["@type"] != "Path" {
+		t.Fatalf("artifact closure must be (seed scope, Path): %v", artifactOr[1])
+	}
+	path := closure[1]
+	if path["subject"].(map[string]any)["variable"] == path["object"].(map[string]any)["variable"] {
+		t.Fatalf("closure Path must bind a seed distinct from the object: %v", path)
+	}
+	plus := path["pattern"].(map[string]any)
+	if plus["@type"] != "PathPlus" {
+		t.Fatalf("closure pattern must be PathPlus: %v", plus)
+	}
+	or := plus["plus"].(map[string]any)
+	if or["@type"] != "PathOr" {
+		t.Fatalf("closure PathPlus must wrap PathOr: %v", or)
+	}
+	preds := or["or"].([]map[string]any)
+	if len(preds) != 2 || preds[0]["predicate"] != "references" || preds[1]["predicate"] != "part_of" {
+		t.Fatalf("closure predicate set must be references|part_of: %v", preds)
 	}
 	// repository branch: Or(project repositories, in-scope artifact repository)
 	repoBranch := branchConds(7)
@@ -948,4 +981,163 @@ func TestCollectWorkstreamSortsLive(t *testing.T) {
 		t.Fatalf("knowledge not at asc: %+v", d.Knowledge)
 	}
 	_ = st
+}
+
+// TestFetchGraphArtifactClosureScopingLive pins the migration-007 object
+// graph scoping rule with an AWS-shaped fixture: an in-scope activity's
+// referenced instance pulls its AMI, role, account and the role's policy
+// (transitive references|part_of closure); a knowledge-referenced object is
+// a direct seed; the other project's objects stay excluded. All-Projects
+// still sees everything.
+func TestFetchGraphArtifactClosureScopingLive(t *testing.T) {
+	setupCmdDB(t)
+	c := NewClient(LoadConfig())
+
+	addArtifact := func(locator, kind, label string) string {
+		t.Helper()
+		id := ArtifactID(locator)
+		if _, err := captureStdoutErr(t, func() error {
+			return CmdArtifactAdd([]string{"--kind", kind, "--locator", locator, "--label", label})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	link := func(subject, pred, object string) {
+		t.Helper()
+		if _, err := ApplyLink(c, subject, pred, object, "tester"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Project one: the referenced instance and its object closure.
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "AWS One"}); err != nil {
+		t.Fatal(err)
+	}
+	account := addArtifact("arn:aws:organizations::123456789012:account/o-abc/111111111111", "aws:account", "prod account")
+	ami := addArtifact("arn:aws:ec2:us-east-1:123456789012:image/ami-0abc", "aws:ec2:image", "base ami")
+	policy := addArtifact("arn:aws:iam::123456789012:policy/ReadOnly", "aws:iam:policy", "read only")
+	role := addArtifact("arn:aws:iam::123456789012:role/app", "aws:iam:role", "app role")
+	instance := addArtifact("arn:aws:ec2:us-east-1:123456789012:instance/i-0abc", "aws:ec2:instance", "web")
+	bucket := addArtifact("arn:aws:s3:::aws-one-bucket", "aws:s3:bucket", "bucket")
+
+	link(instance, "references", ami)
+	link(instance, "references", role)
+	link(instance, "part_of", account)
+	link(role, "references", policy)
+	link(role, "part_of", account)
+
+	if err := CmdLog([]string{"--kind", "implement", "--summary", "aws one work",
+		"--references", instance}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdKnow([]string{"aws one lesson", "--seed"}); err != nil {
+		t.Fatal(err)
+	}
+	knowledgeID := SeedKnowledgeID("aws one lesson", []string{})
+	link(knowledgeID, "references", bucket)
+	if err := CmdSession([]string{"end"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Project two: a separate object graph, linked to its own activity.
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "AWS Two"}); err != nil {
+		t.Fatal(err)
+	}
+	otherAccount := addArtifact("arn:aws:organizations::999999999999:account/o-xyz/222222222222", "aws:account", "other account")
+	otherPolicy := addArtifact("arn:aws:iam::999999999999:policy/Admin", "aws:iam:policy", "other policy")
+	otherInstance := addArtifact("arn:aws:ec2:us-east-1:999999999999:instance/i-other", "aws:ec2:instance", "other")
+	link(otherInstance, "references", otherPolicy)
+	link(otherInstance, "part_of", otherAccount)
+	if err := CmdLog([]string{"--kind", "fix", "--summary", "aws two work",
+		"--references", otherInstance}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdSession([]string{"end"}); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := func(g GraphJSON) map[string]bool {
+		m := map[string]bool{}
+		for _, n := range g.Nodes {
+			m[n.ID] = true
+		}
+		return m
+	}
+	hasLink := func(g GraphJSON, source, rel, target string) bool {
+		for _, l := range g.Links {
+			if l.Source == source && l.Rel == rel && l.Target == target {
+				return true
+			}
+		}
+		return false
+	}
+
+	g, err := FetchGraph(c, GraphOptions{ProjectID: "Project/aws-one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1 := ids(g)
+	for _, id := range []string{
+		"Project/aws-one", instance, ami, role, policy, account, bucket, knowledgeID,
+	} {
+		if !p1[id] {
+			t.Fatalf("project AWS One missing %s: %v", id, p1)
+		}
+	}
+	for _, id := range []string{"Project/aws-two", otherInstance, otherPolicy, otherAccount} {
+		if p1[id] {
+			t.Fatalf("project AWS One leaked %s: %v", id, p1)
+		}
+	}
+	// The graph renders the new edges: Activity/Knowledge.references and
+	// Artifact.references/part_of.
+	activityID := ""
+	for _, n := range g.Nodes {
+		if n.Type == "Activity" {
+			activityID = n.ID
+		}
+	}
+	if activityID == "" {
+		t.Fatal("project AWS One must include the referencing activity")
+	}
+	for _, want := range []struct{ source, rel, target string }{
+		{activityID, "references", instance},
+		{knowledgeID, "references", bucket},
+		{instance, "references", ami},
+		{instance, "references", role},
+		{instance, "part_of", account},
+		{role, "references", policy},
+	} {
+		if !hasLink(g, want.source, want.rel, want.target) {
+			t.Fatalf("missing link %s --%s--> %s: %v", want.source, want.rel, want.target, g.Links)
+		}
+	}
+
+	// All-Projects: unchanged — both object graphs are present.
+	g, err = FetchGraph(c, GraphOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := ids(g)
+	for _, id := range []string{
+		"Project/aws-one", "Project/aws-two",
+		instance, ami, role, policy, account, bucket,
+		otherInstance, otherPolicy, otherAccount,
+	} {
+		if !all[id] {
+			t.Fatalf("All Projects graph missing %s: %v", id, all)
+		}
+	}
+	// Days semantics are unchanged: a recent window keeps the closure.
+	g, err = FetchGraph(c, GraphOptions{ProjectID: "Project/aws-one", Days: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recent := ids(g)
+	for _, id := range []string{instance, ami, role, policy, account, bucket} {
+		if !recent[id] {
+			t.Fatalf("days-windowed project graph missing %s: %v", id, recent)
+		}
+	}
 }

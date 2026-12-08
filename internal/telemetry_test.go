@@ -86,14 +86,14 @@ func TestActivityOutcomeRoundTrip(t *testing.T) {
 }
 
 func TestArtifactCommitRoundTrip(t *testing.T) {
-	art := parseArtifact(map[string]any{"@id": "Artifact/x", "path": "64a61b1", "commit": "64a61b1"})
+	art := parseArtifact(map[string]any{"@id": "Artifact/x", "locator": "64a61b1", "commit": "64a61b1"})
 	if art.Commit() != "64a61b1" {
 		t.Fatalf("parse lost commit: %+v", art)
 	}
 	if str(art.Raw(), "commit") != "64a61b1" {
 		t.Fatalf("Raw round-trip lost commit: %v", art.Raw())
 	}
-	bare := parseArtifact(map[string]any{"@id": "Artifact/y", "path": "y"})
+	bare := parseArtifact(map[string]any{"@id": "Artifact/y", "locator": "y"})
 	if _, ok := bare.Raw()["commit"]; ok {
 		t.Fatal("empty optional commit leaked into Raw()")
 	}
@@ -126,7 +126,7 @@ func TestSchemaTelemetryApplyLive(t *testing.T) {
 		{"@type": "Activity", "@id": "Activity/legacy", "kind": "fix", "summary": "s",
 			"at": "2026-12-01T10:00:00Z", "session": "Session/legacy",
 			"mentions": []any{}, "produced": []any{}},
-		{"@type": "Artifact", "@id": "Artifact/legacy", "path": "old.csv", "at": "2026-12-01T10:00:00Z"},
+		{"@type": "Artifact", "@id": "Artifact/legacy", "locator": "old.csv", "at": "2026-12-01T10:00:00Z"},
 	}, "tester", "legacy shapes", false); err != nil {
 		t.Fatalf("legacy-shaped documents rejected under the telemetry schema: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestSchemaTelemetryApplyLive(t *testing.T) {
 		{"@type": "Activity", "@id": "Activity/outcomed", "kind": "verify", "summary": "s",
 			"at": "2026-12-01T11:00:00Z", "session": "Session/child", "outcome": "ok",
 			"mentions": []any{}, "produced": []any{}},
-		{"@type": "Artifact", "@id": "Artifact/pinned", "path": "bce1e45", "commit": "bce1e45",
+		{"@type": "Artifact", "@id": "Artifact/pinned", "locator": "bce1e45", "commit": "bce1e45",
 			"at": "2026-12-01T11:00:00Z"},
 	}, "tester", "telemetry fields", false); err != nil {
 		t.Fatalf("telemetry-shaped documents rejected: %v", err)
@@ -295,8 +295,8 @@ func TestLogCommit(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("commit artifact missing: %v %v", found, err)
 	}
-	if str(art, "path") != "64a61b1" || str(art, "commit") != "64a61b1" {
-		t.Fatalf("commit artifact must pin path=hash commit=hash: %v", art)
+	if str(art, "locator") != "64a61b1" || str(art, "commit") != "64a61b1" {
+		t.Fatalf("commit artifact must pin locator=hash commit=hash: %v", art)
 	}
 	if str(art, "repository") != "Repository/aglog" {
 		t.Fatalf("--commit --repo must attach the repository edge: %v", art)
