@@ -137,7 +137,7 @@ func TestSchemaRepositoryApplyLive(t *testing.T) {
 		{"@type": "Project", "@id": "Project/legacy", "name": "legacy"},
 		{"@type": "Session", "@id": "Session/legacy", "actor": "Actor/hermes",
 			"project": "Project/legacy", "started_at": "2026-12-01T10:00:00Z"},
-		{"@type": "Artifact", "@id": "Artifact/legacy", "path": "old.csv", "at": "2026-12-01T10:00:00Z"},
+		{"@type": "Artifact", "@id": "Artifact/legacy", "locator": "old.csv", "at": "2026-12-01T10:00:00Z"},
 	}, "tester", "legacy shapes", false); err != nil {
 		t.Fatalf("legacy-shaped documents rejected under the 9-class schema: %v", err)
 	}

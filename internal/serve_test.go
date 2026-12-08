@@ -174,7 +174,7 @@ func TestSentinelErrors(t *testing.T) {
 	if !errors.Is(err, ErrPredicateNotAllowed) {
 		t.Fatal("unknown-predicate error must match ErrPredicateNotAllowed")
 	}
-	want := `unknown predicate "hates" (allowed: about, actor, actors, co_mention, discovered_in, mentions, parent, part_of, produced, project, related_to, repositories, repository, session, supersedes)`
+	want := `unknown predicate "hates" (allowed: about, actor, actors, co_mention, discovered_in, mentions, parent, part_of, produced, project, references, related_to, repositories, repository, session, supersedes)`
 	if err.Error() != want {
 		t.Fatalf("message text must stay stable (fixture contract):\n got %q\nwant %q", err.Error(), want)
 	}
@@ -504,7 +504,7 @@ func fixtureCorpus() fixtureCorpusDocs {
 		},
 		// The Artifact completes the §3.2 node-type set.
 		artifacts: []Artifact{parseArtifact(map[string]any{"@id": "Artifact/report-csv",
-			"path": "report.csv", "kind": "report", "at": "2026-11-29T11:15:00Z",
+			"locator": "report.csv", "kind": "report", "at": "2026-11-29T11:15:00Z",
 			"repository": "Repository/aglog"})},
 		// Task 18e: the Repository node completes the 8-kind node-type set; the
 		// seed corpus carries all three new edge kinds (project.repositories,

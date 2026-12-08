@@ -10,15 +10,29 @@ import (
 const usageText = `aglog — agent activity knowledge graph (TerminusDB)
 
 Usage:
-  aglog init                                     create db + apply schema (idempotent; refuses pre-actor schemas)
+  aglog init                                     create db + apply schema (idempotent;
+                                               refuses pre-actor schemas and a populated
+                                               pre-007 Artifact schema — run
+                                               aglog migrate 007 first)
   aglog migrate list                             registry vs applied migrations
   aglog migrate <id> [--dry-run]                 apply (or preview) one schema migration
+                                               (007 also accepts --accept-migrated-state
+                                               to record an already-migrated schema)
   aglog session start --actor A --project P [flags]
   aglog session end
   aglog log --kind K --summary S [--detail F|-] [--mentions a,b] [--artifacts p,...]
+            [--locator L,...] [--path alias] [--references id,...]
             [--related-to id,...] [--part-of id] [--session id]
             [--actor name[:type]] (repeatable)
+  aglog artifact add --kind K --locator L [--path alias] [--label L]
+                     [--properties <file|->]
+                                               upsert one external-object
+                                               Artifact by locator (prints
+                                               its id); no --project/
+                                               --session — visibility is
+                                               link-derived (log/link)
   aglog know "statement" [--about a,b] [--detail F|-] [--supersedes id] [--in id]
+                     [--references id,...]
   aglog link <subject-id> <predicate> <object-id>
   aglog project merge --from <slug> --into <slug> [--dry-run]
                                                  absorb one project into another:
@@ -49,7 +63,8 @@ Usage:
   aglog serve [--port 8787] [--token SECRET]
   aglog mcp                                      MCP stdio server (tools:
                                                  aglog_query, aglog_log,
-                                                 aglog_know, aglog_session)
+                                                 aglog_know, aglog_artifact,
+                                                 aglog_link, aglog_session)
 
 Env: AGLOG_URL AGLOG_USER AGLOG_KEY AGLOG_ACCOUNT AGLOG_DB
       AGLOG_ADOPT_OWNER (optional, migration 006: adopt tenant-less agents
@@ -71,6 +86,8 @@ func main() {
 		err = internal.CmdSession(os.Args[2:])
 	case "log":
 		err = internal.CmdLog(os.Args[2:])
+	case "artifact":
+		err = internal.CmdArtifact(os.Args[2:])
 	case "know":
 		err = internal.CmdKnow(os.Args[2:])
 	case "link":

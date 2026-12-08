@@ -76,7 +76,8 @@
     {
       "id": "Artifact/report-csv",
       "type": "Artifact",
-      "label": "report.csv"
+      "label": "report.csv",
+      "kind": "report"
     },
     {
       "id": "Repository/aglog",

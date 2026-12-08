@@ -539,7 +539,7 @@ func TestBuildGraphRepository(t *testing.T) {
 	sessions := []Session{parseSession(map[string]any{"@id": "Session/s1", "actor": "Actor/hermes",
 		"project": "Project/p1", "started_at": "2026-12-01T09:00:00Z", "repository": "Repository/aglog"})}
 	artifacts := []Artifact{parseArtifact(map[string]any{"@id": "Artifact/a1",
-		"path": "64a61b1", "at": "2026-12-01T10:00:00Z", "repository": "Repository/aglog"})}
+		"locator": "64a61b1", "at": "2026-12-01T10:00:00Z", "repository": "Repository/aglog"})}
 	repositories := []Repository{parseRepository(map[string]any{"@id": "Repository/aglog",
 		"name": "aglog", "remote": "https://example.com/aglog.git"})}
 	g := BuildGraph(nil, projects, sessions, nil, nil, nil, artifacts, repositories, nil)
@@ -590,10 +590,11 @@ func TestBuildGraphRepository(t *testing.T) {
 // scope as join triples on the session→activity→discovered_in chain, days
 // as a Gte over a typed xsd:dateTime literal.
 func TestGraphWoqlQueryAST(t *testing.T) {
+	testClosure := []string{"Artifact/a1", "Artifact/a2"}
 	// no filters: 9 plain branches (7 document types + Repository, Task 18e,
 	// + IdentityEntry, migration 006 — the handle entries materialize into
 	// Actor nodes, never graph nodes)
-	q := graphWoqlQuery(GraphOptions{}, "")
+	q := graphWoqlQuery(GraphOptions{}, "", nil)
 	ors := q["or"].([]map[string]any)
 	if len(ors) != 9 {
 		t.Fatalf("expected 9 type branches, got %d", len(ors))
@@ -621,7 +622,7 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 	}
 
 	// project filter: session branch pins project, activity/knowledge chain through S/A
-	q = graphWoqlQuery(GraphOptions{ProjectID: "Project/p1"}, "")
+	q = graphWoqlQuery(GraphOptions{ProjectID: "Project/p1"}, "", testClosure)
 	ors = q["or"].([]map[string]any)
 	if len(ors) != 9 {
 		t.Fatalf("expected 9 type branches, got %d", len(ors))
@@ -694,14 +695,26 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 		cKn[0]["object"].(map[string]any)["variable"] != "D" {
 		t.Fatalf("concept knowledge disjunct must be (knowledge about D): %v", cKn)
 	}
-	// artifact branch: Or(produced, mentions, about)
+	// artifact branch (migration 007): the resolved closure as one Member
+	// filter — no Path/PathPlus simple-path enumeration.
 	artifactBranch := branchConds(6)
 	if len(artifactBranch) != 3 {
-		t.Fatalf("artifact branch must carry scope conditions: %v", artifactBranch)
+		t.Fatalf("artifact branch must be isa + scope + read: %v", artifactBranch)
 	}
-	artifactOr := artifactBranch[1]["or"].([]map[string]any)
-	if len(artifactOr) != 3 {
-		t.Fatalf("artifact branch must have 3 disjuncts: %v", artifactOr)
+	if artifactBranch[1]["@type"] != "Member" {
+		t.Fatalf("artifact scope must be a Member filter: %v", artifactBranch[1])
+	}
+	if artifactBranch[1]["member"].(map[string]any)["variable"] != "D" {
+		t.Fatalf("artifact Member must test D: %v", artifactBranch[1])
+	}
+	closureList := artifactBranch[1]["list"].(map[string]any)["list"].([]map[string]any)
+	if len(closureList) != len(testClosure) {
+		t.Fatalf("artifact Member list must carry the resolved closure: %v", closureList)
+	}
+	for i, want := range testClosure {
+		if closureList[i]["node"] != want {
+			t.Fatalf("artifact Member list[%d] = %v, want %s", i, closureList[i], want)
+		}
 	}
 	// repository branch: Or(project repositories, in-scope artifact repository)
 	repoBranch := branchConds(7)
@@ -716,6 +729,13 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 		repoOr[0]["predicate"].(map[string]any)["node"] != "repositories" {
 		t.Fatalf("repository branch must include the scoped project's repositories rel: %v", repoOr[0])
 	}
+	repoArtifact := repoOr[1]["and"].([]map[string]any)
+	if len(repoArtifact) != 2 || repoArtifact[1]["@type"] != "Member" {
+		t.Fatalf("repository artifact disjunct must be (repository triple, Member): %v", repoOr[1])
+	}
+	if repoArtifact[1]["member"].(map[string]any)["variable"] != "RA" {
+		t.Fatalf("repository Member must test RA: %v", repoArtifact[1])
+	}
 	// identity branch: Or(session actor identities, operated_by owner identities)
 	identityBranch := branchConds(8)
 	if len(identityBranch) != 3 {
@@ -729,7 +749,7 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 	// project + days: the days window stays on Activity/Knowledge only —
 	// untyped-node scope disjuncts carry no days condition (spec: days
 	// limits Activity/Knowledge nodes; untyped nodes are not windowed).
-	q = graphWoqlQuery(GraphOptions{ProjectID: "Project/p1"}, "2026-11-24T12:00:00Z")
+	q = graphWoqlQuery(GraphOptions{ProjectID: "Project/p1"}, "2026-11-24T12:00:00Z", testClosure)
 	ors = q["or"].([]map[string]any)
 	hasGte := func(cond map[string]any) bool {
 		and, ok := cond["and"].([]map[string]any)
@@ -742,7 +762,7 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 		}
 		return hasGte(conds[len(conds)-1])
 	}
-	for _, i := range []int{0, 5, 6, 7, 8} {
+	for _, i := range []int{0, 5, 7, 8} {
 		or := ors[i]["and"].([]map[string]any)[1]["or"].([]map[string]any)
 		for j, d := range or {
 			if lastHasGte(d) {
@@ -750,9 +770,21 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 			}
 		}
 	}
+	// The artifact branch is a Member filter now; it must carry neither a
+	// days condition nor a Path/PathPlus walk.
+	artifactJSON, _ := json.Marshal(ors[6])
+	if strings.Contains(string(artifactJSON), `"@type":"Gte"`) ||
+		strings.Contains(string(artifactJSON), `"@type":"Path"`) {
+		t.Fatalf("artifact branch must be a plain Member filter: %s", artifactJSON)
+	}
+	// And the whole project query must be free of path enumeration.
+	wholeJSON, _ := json.Marshal(q)
+	if strings.Contains(string(wholeJSON), "PathPlus") || strings.Contains(string(wholeJSON), `"@type":"Path"`) {
+		t.Fatalf("project graph query must not enumerate paths: %s", wholeJSON)
+	}
 
 	// days filter: Gte with a typed dateTime literal on activity+knowledge branches
-	q = graphWoqlQuery(GraphOptions{}, "2026-11-24T12:00:00Z")
+	q = graphWoqlQuery(GraphOptions{}, "2026-11-24T12:00:00Z", nil)
 	ors = q["or"].([]map[string]any)
 	for _, i := range []int{3, 4} {
 		conds := ors[i]["and"].([]map[string]any)
@@ -766,7 +798,7 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 		}
 	}
 	// unfiltered branches must NOT carry a days condition
-	q = graphWoqlQuery(GraphOptions{}, "2026-11-24T12:00:00Z")
+	q = graphWoqlQuery(GraphOptions{}, "2026-11-24T12:00:00Z", nil)
 	ors = q["or"].([]map[string]any)
 	for _, i := range []int{0, 1, 2, 5, 6, 7, 8} {
 		if conds := ors[i]["and"].([]map[string]any); len(conds) != 2 {
@@ -948,4 +980,206 @@ func TestCollectWorkstreamSortsLive(t *testing.T) {
 		t.Fatalf("knowledge not at asc: %+v", d.Knowledge)
 	}
 	_ = st
+}
+
+// TestFetchGraphArtifactClosureScopingLive pins the migration-007 object
+// graph scoping rule with an AWS-shaped fixture: an in-scope activity's
+// referenced instance pulls its AMI, role, account and the role's policy
+// (transitive references|part_of closure); a knowledge-referenced object is
+// a direct seed; the other project's objects stay excluded. All-Projects
+// still sees everything.
+func TestFetchGraphArtifactClosureScopingLive(t *testing.T) {
+	setupCmdDB(t)
+	c := NewClient(LoadConfig())
+
+	addArtifact := func(locator, kind, label string) string {
+		t.Helper()
+		id := ArtifactID(locator)
+		if _, err := captureStdoutErr(t, func() error {
+			return CmdArtifactAdd([]string{"--kind", kind, "--locator", locator, "--label", label})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	link := func(subject, pred, object string) {
+		t.Helper()
+		if _, err := ApplyLink(c, subject, pred, object, "tester"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Project one: the referenced instance and its object closure.
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "AWS One"}); err != nil {
+		t.Fatal(err)
+	}
+	account := addArtifact("arn:aws:organizations::123456789012:account/o-abc/111111111111", "aws:account", "prod account")
+	ami := addArtifact("arn:aws:ec2:us-east-1:123456789012:image/ami-0abc", "aws:ec2:image", "base ami")
+	policy := addArtifact("arn:aws:iam::123456789012:policy/ReadOnly", "aws:iam:policy", "read only")
+	role := addArtifact("arn:aws:iam::123456789012:role/app", "aws:iam:role", "app role")
+	instance := addArtifact("arn:aws:ec2:us-east-1:123456789012:instance/i-0abc", "aws:ec2:instance", "web")
+	bucket := addArtifact("arn:aws:s3:::aws-one-bucket", "aws:s3:bucket", "bucket")
+
+	link(instance, "references", ami)
+	link(instance, "references", role)
+	link(instance, "part_of", account)
+	link(role, "references", policy)
+	link(role, "part_of", account)
+
+	if err := CmdLog([]string{"--kind", "implement", "--summary", "aws one work",
+		"--references", instance}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdKnow([]string{"aws one lesson", "--seed"}); err != nil {
+		t.Fatal(err)
+	}
+	knowledgeID := SeedKnowledgeID("aws one lesson", []string{})
+	link(knowledgeID, "references", bucket)
+	if err := CmdSession([]string{"end"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Project two: a separate object graph, linked to its own activity.
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "AWS Two"}); err != nil {
+		t.Fatal(err)
+	}
+	otherAccount := addArtifact("arn:aws:organizations::999999999999:account/o-xyz/222222222222", "aws:account", "other account")
+	otherPolicy := addArtifact("arn:aws:iam::999999999999:policy/Admin", "aws:iam:policy", "other policy")
+	otherInstance := addArtifact("arn:aws:ec2:us-east-1:999999999999:instance/i-other", "aws:ec2:instance", "other")
+	link(otherInstance, "references", otherPolicy)
+	link(otherInstance, "part_of", otherAccount)
+	if err := CmdLog([]string{"--kind", "fix", "--summary", "aws two work",
+		"--references", otherInstance}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdSession([]string{"end"}); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := func(g GraphJSON) map[string]bool {
+		m := map[string]bool{}
+		for _, n := range g.Nodes {
+			m[n.ID] = true
+		}
+		return m
+	}
+	hasLink := func(g GraphJSON, source, rel, target string) bool {
+		for _, l := range g.Links {
+			if l.Source == source && l.Rel == rel && l.Target == target {
+				return true
+			}
+		}
+		return false
+	}
+
+	g, err := FetchGraph(c, GraphOptions{ProjectID: "Project/aws-one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1 := ids(g)
+	for _, id := range []string{
+		"Project/aws-one", instance, ami, role, policy, account, bucket, knowledgeID,
+	} {
+		if !p1[id] {
+			t.Fatalf("project AWS One missing %s: %v", id, p1)
+		}
+	}
+	for _, id := range []string{"Project/aws-two", otherInstance, otherPolicy, otherAccount} {
+		if p1[id] {
+			t.Fatalf("project AWS One leaked %s: %v", id, p1)
+		}
+	}
+	// The graph renders the new edges: Activity/Knowledge.references and
+	// Artifact.references/part_of.
+	activityID := ""
+	for _, n := range g.Nodes {
+		if n.Type == "Activity" {
+			activityID = n.ID
+		}
+	}
+	if activityID == "" {
+		t.Fatal("project AWS One must include the referencing activity")
+	}
+	for _, want := range []struct{ source, rel, target string }{
+		{activityID, "references", instance},
+		{knowledgeID, "references", bucket},
+		{instance, "references", ami},
+		{instance, "references", role},
+		{instance, "part_of", account},
+		{role, "references", policy},
+	} {
+		if !hasLink(g, want.source, want.rel, want.target) {
+			t.Fatalf("missing link %s --%s--> %s: %v", want.source, want.rel, want.target, g.Links)
+		}
+	}
+
+	// All-Projects: unchanged — both object graphs are present.
+	g, err = FetchGraph(c, GraphOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := ids(g)
+	for _, id := range []string{
+		"Project/aws-one", "Project/aws-two",
+		instance, ami, role, policy, account, bucket,
+		otherInstance, otherPolicy, otherAccount,
+	} {
+		if !all[id] {
+			t.Fatalf("All Projects graph missing %s: %v", id, all)
+		}
+	}
+	// Days semantics are unchanged: a recent window keeps the closure.
+	g, err = FetchGraph(c, GraphOptions{ProjectID: "Project/aws-one", Days: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recent := ids(g)
+	for _, id := range []string{instance, ami, role, policy, account, bucket} {
+		if !recent[id] {
+			t.Fatalf("days-windowed project graph missing %s: %v", id, recent)
+		}
+	}
+}
+
+// TestBuildGraphArtifactLabelFallbackAndKind pins the migration-007 graph
+// presentation: Artifact.label wins over locator for the node label (both
+// truncated), and `kind` is projected only when the artifact carries one
+// (omitempty keeps kind-less node shapes byte-identical).
+func TestBuildGraphArtifactLabelFallbackAndKind(t *testing.T) {
+	longLabel := strings.Repeat("x", 60)
+	artifacts := []Artifact{
+		parseArtifact(map[string]any{"@id": "Artifact/labeled",
+			"locator": "arn:aws:ec2:us-east-1:123:instance/i-1",
+			"label":   "web-2", "kind": "aws:ec2:instance"}),
+		parseArtifact(map[string]any{"@id": "Artifact/fallback",
+			"locator": "s3://bucket/x", "kind": "aws:s3:bucket"}),
+		parseArtifact(map[string]any{"@id": "Artifact/plain", "locator": "plain.txt"}),
+		parseArtifact(map[string]any{"@id": "Artifact/long",
+			"locator": "loc", "label": longLabel}),
+	}
+	g := BuildGraph(nil, nil, nil, nil, nil, nil, artifacts, nil, nil)
+	nodes := map[string]Node{}
+	for _, n := range g.Nodes {
+		nodes[n.ID] = n
+	}
+	if n := nodes["Artifact/labeled"]; n.Label != "web-2" || n.Kind != "aws:ec2:instance" {
+		t.Fatalf("labeled artifact node = %+v, want label=web-2 kind=aws:ec2:instance", n)
+	}
+	if n := nodes["Artifact/fallback"]; n.Label != "s3://bucket/x" || n.Kind != "aws:s3:bucket" {
+		t.Fatalf("label-less artifact must fall back to locator: %+v", n)
+	}
+	if n := nodes["Artifact/plain"]; n.Label != "plain.txt" || n.Kind != "" {
+		t.Fatalf("plain artifact node = %+v, want locator label and no kind", n)
+	}
+	// omitempty: the kind-less node's JSON must not carry the field.
+	raw, err := json.Marshal(nodes["Artifact/plain"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"kind"`) {
+		t.Fatalf("kind-less artifact must omit kind from the wire shape: %s", raw)
+	}
+	if n := nodes["Artifact/long"]; n.Label != truncate(longLabel, 44) {
+		t.Fatalf("label must stay truncated to 44 runes: %q", n.Label)
+	}
 }
