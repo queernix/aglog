@@ -66,11 +66,6 @@ discipline. The essentials:
   end active sessions first; never run an old binary's `init` against a
   migrated DB.
 
-The weekly review cron is live: Mondays 09:00 `America/New_York`, job
-`cba6371ba010` — `aglog review` plus clearly-correct `aglog link` curation
-under the `agent-activity-graph` skill; speculative links are deliberately
-left.
-
 ### Data & disk
 
 Every TerminusDB commit writes an immutable delta layer, and rollup layers
