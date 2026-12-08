@@ -590,10 +590,11 @@ func TestBuildGraphRepository(t *testing.T) {
 // scope as join triples on the session→activity→discovered_in chain, days
 // as a Gte over a typed xsd:dateTime literal.
 func TestGraphWoqlQueryAST(t *testing.T) {
+	testClosure := []string{"Artifact/a1", "Artifact/a2"}
 	// no filters: 9 plain branches (7 document types + Repository, Task 18e,
 	// + IdentityEntry, migration 006 — the handle entries materialize into
 	// Actor nodes, never graph nodes)
-	q := graphWoqlQuery(GraphOptions{}, "")
+	q := graphWoqlQuery(GraphOptions{}, "", nil)
 	ors := q["or"].([]map[string]any)
 	if len(ors) != 9 {
 		t.Fatalf("expected 9 type branches, got %d", len(ors))
@@ -621,7 +622,7 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 	}
 
 	// project filter: session branch pins project, activity/knowledge chain through S/A
-	q = graphWoqlQuery(GraphOptions{ProjectID: "Project/p1"}, "")
+	q = graphWoqlQuery(GraphOptions{ProjectID: "Project/p1"}, "", testClosure)
 	ors = q["or"].([]map[string]any)
 	if len(ors) != 9 {
 		t.Fatalf("expected 9 type branches, got %d", len(ors))
@@ -694,47 +695,26 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 		cKn[0]["object"].(map[string]any)["variable"] != "D" {
 		t.Fatalf("concept knowledge disjunct must be (knowledge about D): %v", cKn)
 	}
-	// artifact branch (migration 007): Or(direct in-scope, transitive closure).
+	// artifact branch (migration 007): the resolved closure as one Member
+	// filter — no Path/PathPlus simple-path enumeration.
 	artifactBranch := branchConds(6)
 	if len(artifactBranch) != 3 {
-		t.Fatalf("artifact branch must carry scope conditions: %v", artifactBranch)
+		t.Fatalf("artifact branch must be isa + scope + read: %v", artifactBranch)
 	}
-	artifactOr := artifactBranch[1]["or"].([]map[string]any)
-	if len(artifactOr) != 2 {
-		t.Fatalf("artifact branch must have direct + closure disjuncts: %v", artifactOr)
+	if artifactBranch[1]["@type"] != "Member" {
+		t.Fatalf("artifact scope must be a Member filter: %v", artifactBranch[1])
 	}
-	direct := artifactOr[0]["or"].([]map[string]any)
-	wantPred := []string{"produced", "mentions", "about", "references", "references"}
-	if len(direct) != len(wantPred) {
-		t.Fatalf("artifact direct scope must have %d disjuncts: %v", len(wantPred), direct)
+	if artifactBranch[1]["member"].(map[string]any)["variable"] != "D" {
+		t.Fatalf("artifact Member must test D: %v", artifactBranch[1])
 	}
-	for i, want := range wantPred {
-		and := direct[i]["and"].([]map[string]any)
-		triple := and[0]
-		if triple["predicate"].(map[string]any)["node"] != want ||
-			triple["object"].(map[string]any)["variable"] != "D" {
-			t.Fatalf("artifact direct disjunct %d must be (? %s D): %v", i, want, direct[i])
+	closureList := artifactBranch[1]["list"].(map[string]any)["list"].([]map[string]any)
+	if len(closureList) != len(testClosure) {
+		t.Fatalf("artifact Member list must carry the resolved closure: %v", closureList)
+	}
+	for i, want := range testClosure {
+		if closureList[i]["node"] != want {
+			t.Fatalf("artifact Member list[%d] = %v, want %s", i, closureList[i], want)
 		}
-	}
-	closure := artifactOr[1]["and"].([]map[string]any)
-	if len(closure) != 2 || closure[1]["@type"] != "Path" {
-		t.Fatalf("artifact closure must be (seed scope, Path): %v", artifactOr[1])
-	}
-	path := closure[1]
-	if path["subject"].(map[string]any)["variable"] == path["object"].(map[string]any)["variable"] {
-		t.Fatalf("closure Path must bind a seed distinct from the object: %v", path)
-	}
-	plus := path["pattern"].(map[string]any)
-	if plus["@type"] != "PathPlus" {
-		t.Fatalf("closure pattern must be PathPlus: %v", plus)
-	}
-	or := plus["plus"].(map[string]any)
-	if or["@type"] != "PathOr" {
-		t.Fatalf("closure PathPlus must wrap PathOr: %v", or)
-	}
-	preds := or["or"].([]map[string]any)
-	if len(preds) != 2 || preds[0]["predicate"] != "references" || preds[1]["predicate"] != "part_of" {
-		t.Fatalf("closure predicate set must be references|part_of: %v", preds)
 	}
 	// repository branch: Or(project repositories, in-scope artifact repository)
 	repoBranch := branchConds(7)
@@ -749,6 +729,13 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 		repoOr[0]["predicate"].(map[string]any)["node"] != "repositories" {
 		t.Fatalf("repository branch must include the scoped project's repositories rel: %v", repoOr[0])
 	}
+	repoArtifact := repoOr[1]["and"].([]map[string]any)
+	if len(repoArtifact) != 2 || repoArtifact[1]["@type"] != "Member" {
+		t.Fatalf("repository artifact disjunct must be (repository triple, Member): %v", repoOr[1])
+	}
+	if repoArtifact[1]["member"].(map[string]any)["variable"] != "RA" {
+		t.Fatalf("repository Member must test RA: %v", repoArtifact[1])
+	}
 	// identity branch: Or(session actor identities, operated_by owner identities)
 	identityBranch := branchConds(8)
 	if len(identityBranch) != 3 {
@@ -762,7 +749,7 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 	// project + days: the days window stays on Activity/Knowledge only —
 	// untyped-node scope disjuncts carry no days condition (spec: days
 	// limits Activity/Knowledge nodes; untyped nodes are not windowed).
-	q = graphWoqlQuery(GraphOptions{ProjectID: "Project/p1"}, "2026-11-24T12:00:00Z")
+	q = graphWoqlQuery(GraphOptions{ProjectID: "Project/p1"}, "2026-11-24T12:00:00Z", testClosure)
 	ors = q["or"].([]map[string]any)
 	hasGte := func(cond map[string]any) bool {
 		and, ok := cond["and"].([]map[string]any)
@@ -775,7 +762,7 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 		}
 		return hasGte(conds[len(conds)-1])
 	}
-	for _, i := range []int{0, 5, 6, 7, 8} {
+	for _, i := range []int{0, 5, 7, 8} {
 		or := ors[i]["and"].([]map[string]any)[1]["or"].([]map[string]any)
 		for j, d := range or {
 			if lastHasGte(d) {
@@ -783,9 +770,21 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 			}
 		}
 	}
+	// The artifact branch is a Member filter now; it must carry neither a
+	// days condition nor a Path/PathPlus walk.
+	artifactJSON, _ := json.Marshal(ors[6])
+	if strings.Contains(string(artifactJSON), `"@type":"Gte"`) ||
+		strings.Contains(string(artifactJSON), `"@type":"Path"`) {
+		t.Fatalf("artifact branch must be a plain Member filter: %s", artifactJSON)
+	}
+	// And the whole project query must be free of path enumeration.
+	wholeJSON, _ := json.Marshal(q)
+	if strings.Contains(string(wholeJSON), "PathPlus") || strings.Contains(string(wholeJSON), `"@type":"Path"`) {
+		t.Fatalf("project graph query must not enumerate paths: %s", wholeJSON)
+	}
 
 	// days filter: Gte with a typed dateTime literal on activity+knowledge branches
-	q = graphWoqlQuery(GraphOptions{}, "2026-11-24T12:00:00Z")
+	q = graphWoqlQuery(GraphOptions{}, "2026-11-24T12:00:00Z", nil)
 	ors = q["or"].([]map[string]any)
 	for _, i := range []int{3, 4} {
 		conds := ors[i]["and"].([]map[string]any)
@@ -799,7 +798,7 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 		}
 	}
 	// unfiltered branches must NOT carry a days condition
-	q = graphWoqlQuery(GraphOptions{}, "2026-11-24T12:00:00Z")
+	q = graphWoqlQuery(GraphOptions{}, "2026-11-24T12:00:00Z", nil)
 	ors = q["or"].([]map[string]any)
 	for _, i := range []int{0, 1, 2, 5, 6, 7, 8} {
 		if conds := ors[i]["and"].([]map[string]any); len(conds) != 2 {
