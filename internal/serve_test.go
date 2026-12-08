@@ -174,7 +174,7 @@ func TestSentinelErrors(t *testing.T) {
 	if !errors.Is(err, ErrPredicateNotAllowed) {
 		t.Fatal("unknown-predicate error must match ErrPredicateNotAllowed")
 	}
-	want := `unknown predicate "hates" (allowed: about, actor, actors, co_mention, discovered_in, mentions, parent, part_of, produced, project, related_to, repositories, repository, session, supersedes)`
+	want := `unknown predicate "hates" (allowed: about, actor, actors, co_mention, discovered_in, mentions, parent, part_of, produced, project, references, related_to, repositories, repository, session, supersedes)`
 	if err.Error() != want {
 		t.Fatalf("message text must stay stable (fixture contract):\n got %q\nwant %q", err.Error(), want)
 	}
@@ -387,7 +387,7 @@ func TestServeLinkBodyLimit(t *testing.T) {
 // fixtureFiles is the §3.3 fixture inventory, in inventory-table order.
 var fixtureFiles = []string{
 	"meta.json", "revisions.json", "graph.json", "graph-empty.json", "doc.json", "projects.json",
-	"timeline.json", "workstream.md", "review.json", "cluster.json", "link.json",
+	"knowledge.json", "timeline.json", "workstream.md", "review.json", "cluster.json", "link.json",
 	"error-not-found.json", "error-bad-request.json", "error-unauthorized.json",
 	"error-predicate-not-allowed.json",
 }
@@ -504,7 +504,7 @@ func fixtureCorpus() fixtureCorpusDocs {
 		},
 		// The Artifact completes the §3.2 node-type set.
 		artifacts: []Artifact{parseArtifact(map[string]any{"@id": "Artifact/report-csv",
-			"path": "report.csv", "kind": "report", "at": "2026-11-29T11:15:00Z",
+			"locator": "report.csv", "kind": "report", "at": "2026-11-29T11:15:00Z",
 			"repository": "Repository/aglog"})},
 		// Task 18e: the Repository node completes the 8-kind node-type set; the
 		// seed corpus carries all three new edge kinds (project.repositories,
@@ -650,6 +650,30 @@ func writeFixturesTo(t *testing.T, dir string) {
 	write("graph-empty.json", BuildGraph(nil, nil, nil, nil, nil, nil, nil, nil, nil))
 	write("doc.json", map[string]any{"@type": "Concept", "@id": "Concept/sacct", "label": "sacct"})
 	write("projects.json", buildProjectsList(corpus.projects, corpus.nameEntries))
+	// knowledge.json pins GET /api/v1/knowledge over the same corpus:
+	// full Knowledge documents plus derived project/actors context,
+	// newest-first. The rows are assembled by the production pure builder
+	// (buildKnowledgeItems); only the context lookup is fixture-side.
+	activityByID := make(map[string]map[string]any, len(corpus.activities))
+	for _, a := range corpus.activities {
+		activityByID[a.ID()] = a.Raw()
+	}
+	sessionByID := make(map[string]map[string]any, len(corpus.sessions))
+	for _, s := range corpus.sessions {
+		sessionByID[s.ID()] = s.Raw()
+	}
+	knowledgeRows := make([]knowledgeRow, 0, len(corpus.knowledge))
+	for _, k := range corpus.knowledge {
+		row := knowledgeRow{doc: k.Raw()}
+		if a, ok := activityByID[k.DiscoveredIn()]; ok {
+			row.activity = a
+			if s, ok := sessionByID[str(a, "session")]; ok {
+				row.session = s
+			}
+		}
+		knowledgeRows = append(knowledgeRows, row)
+	}
+	write("knowledge.json", buildKnowledgeItems(knowledgeRows))
 	write("timeline.json", WorkstreamData{Project: corpus.projects[0], Sessions: corpus.sessions, Activities: corpus.activities, Knowledge: corpus.knowledge})
 	// workstream.md is the one non-JSON golden (byte-wise compare). The live
 	// handler's "generated <RFC3339>" stamp is wall-clock; pin it to the fixed

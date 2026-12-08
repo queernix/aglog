@@ -30,6 +30,26 @@ func NewClient(cfg Config) *Client {
 func (c *Client) dbPath() string  { return "/api/db/" + c.cfg.Account + "/" + c.cfg.DB }
 func (c *Client) docPath() string { return "/api/document/" + c.cfg.Account + "/" + c.cfg.DB }
 
+// readJSON decodes exactly one JSON value with UseNumber, so numbers keep
+// their literal form instead of being rounded through float64. The
+// document API's sys:JSON values are arbitrary-precision JSON; a
+// read-modify-write (GetOne → mutate → Replace) must preserve every digit.
+// Trailing non-whitespace is rejected just like json.Unmarshal.
+func readJSON(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return errors.New("invalid JSON: multiple values")
+		}
+		return err
+	}
+	return nil
+}
+
 // do issues one API call and returns the raw response body and status.
 func (c *Client) do(method, path string, params url.Values, body any) ([]byte, int, error) {
 	u := c.cfg.URL + path
@@ -277,7 +297,11 @@ func (c *Client) docPathRef(ref string) string {
 // ListAt returns all instance documents of one type, pinned to ref
 // ("" = head).
 func (c *Client) ListAt(docType, ref string) ([]map[string]any, error) {
-	params := url.Values{"type": {docType}, "as_list": {"true"}, "unfold": {"false"}}
+	// unfold=true: class references still serialize as ids, but sys:JSON
+	// properties (migration 007) must come back as their JSON value — with
+	// unfold=false the engine returns the content-addressed storage IRI
+	// instead, so a read→modify→Replace would write the IRI string back.
+	params := url.Values{"type": {docType}, "as_list": {"true"}, "unfold": {"true"}}
 	data, status, err := c.do("GET", c.docPathRef(ref), params, nil)
 	if err != nil {
 		return nil, err
@@ -286,7 +310,7 @@ func (c *Client) ListAt(docType, ref string) ([]map[string]any, error) {
 		return nil, apiErr("list "+docType, status, data)
 	}
 	var docs []map[string]any
-	if err := json.Unmarshal(data, &docs); err != nil {
+	if err := readJSON(data, &docs); err != nil {
 		return nil, fmt.Errorf("decode list %s: %w; body: %s", docType, err, truncate(string(data), 300))
 	}
 	return docs, nil
@@ -298,11 +322,12 @@ func (c *Client) List(docType string) ([]map[string]any, error) {
 }
 
 // ListAllDocs returns EVERY instance document (all @types): as_list with
-// unfold=false so references stay id strings. rc3 silently ignores
+// unfold=true (references stay id strings; sys:JSON properties are
+// unfolded). rc3 silently ignores
 // unknown GET params, so callers filtering by @type must sanity-check the
 // returned @types client-side — this method applies no filter at all.
 func (c *Client) ListAllDocs() ([]map[string]any, error) {
-	params := url.Values{"as_list": {"true"}, "unfold": {"false"}}
+	params := url.Values{"as_list": {"true"}, "unfold": {"true"}}
 	data, status, err := c.do("GET", c.docPath(), params, nil)
 	if err != nil {
 		return nil, err
@@ -311,7 +336,7 @@ func (c *Client) ListAllDocs() ([]map[string]any, error) {
 		return nil, apiErr("list all docs", status, data)
 	}
 	var docs []map[string]any
-	if err := json.Unmarshal(data, &docs); err != nil {
+	if err := readJSON(data, &docs); err != nil {
 		return nil, fmt.Errorf("decode all docs: %w; body: %s", err, truncate(string(data), 300))
 	}
 	return docs, nil
@@ -321,7 +346,9 @@ func (c *Client) ListAllDocs() ([]map[string]any, error) {
 // found=false when absent (at that ref — a document created after ref
 // is simply not there yet).
 func (c *Client) GetOneAt(id, ref string) (map[string]any, bool, error) {
-	params := url.Values{"id": {id}, "as_list": {"true"}, "unfold": {"false"}}
+	// unfold=true so sys:JSON properties (migration 007) round-trip as
+	// their JSON value; class references remain ids.
+	params := url.Values{"id": {id}, "as_list": {"true"}, "unfold": {"true"}}
 	data, status, err := c.do("GET", c.docPathRef(ref), params, nil)
 	if err != nil {
 		return nil, false, err
@@ -330,7 +357,7 @@ func (c *Client) GetOneAt(id, ref string) (map[string]any, bool, error) {
 		return nil, false, apiErr("get "+id, status, data)
 	}
 	var docs []map[string]any
-	if err := json.Unmarshal(data, &docs); err != nil {
+	if err := readJSON(data, &docs); err != nil {
 		return nil, false, fmt.Errorf("decode %s: %w; body: %s", id, err, truncate(string(data), 300))
 	}
 	if len(docs) == 0 {
@@ -368,7 +395,7 @@ func (c *Client) ListSchema() ([]map[string]any, error) {
 		return nil, apiErr("list schema", status, data)
 	}
 	var docs []map[string]any
-	if err := json.Unmarshal(data, &docs); err != nil {
+	if err := readJSON(data, &docs); err != nil {
 		return nil, err
 	}
 	return docs, nil
@@ -405,7 +432,7 @@ func (c *Client) woqlPost(path string, query map[string]any) ([]map[string]any, 
 	var resp struct {
 		Bindings []map[string]any `json:"bindings"`
 	}
-	if err := json.Unmarshal(data, &resp); err != nil {
+	if err := readJSON(data, &resp); err != nil {
 		return nil, fmt.Errorf("decode woql response: %w; body: %s", err, truncate(string(data), 300))
 	}
 	return resp.Bindings, nil
@@ -430,6 +457,52 @@ func woqlAnd(conds ...map[string]any) map[string]any {
 }
 func woqlOr(conds ...map[string]any) map[string]any {
 	return map[string]any{"@type": "Or", "or": conds}
+}
+
+// woqlPath builds a transitive-closure edge pattern: Path(subject, pattern,
+// object) binds every object reachable by following `pattern` from the
+// bound subject. PathPlus requires at least one hop; PathOr alternates
+// predicates; PathPredicate is one edge. WOQL's Path is cycle-safe (a node
+// already on the walk is not re-entered), so an unbounded transitive
+// closure cannot loop on reference cycles.
+func woqlPath(subject, pattern, object map[string]any) map[string]any {
+	return map[string]any{"@type": "Path", "subject": subject, "pattern": pattern, "object": object}
+}
+
+func woqlPathPredicate(predicate string) map[string]any {
+	return map[string]any{"@type": "PathPredicate", "predicate": predicate}
+}
+
+func woqlPathOr(patterns ...map[string]any) map[string]any {
+	return map[string]any{"@type": "PathOr", "or": patterns}
+}
+
+func woqlPathPlus(pattern map[string]any) map[string]any {
+	return map[string]any{"@type": "PathPlus", "plus": pattern}
+}
+
+// woqlMember builds a Member list-membership pattern: member is generated
+// from (or tested against) list. The graph closure resolver uses it to
+// filter the main graph query to the resolved id set — a set membership
+// test, not a path walk.
+func woqlMember(member, list map[string]any) map[string]any {
+	return map[string]any{"@type": "Member", "member": member, "list": list}
+}
+
+// woqlValueList builds a Value list literal from Value constants.
+func woqlValueList(values ...map[string]any) map[string]any {
+	return map[string]any{"@type": "Value", "list": values}
+}
+
+// woqlNodeValueList builds a Value list literal of node ids — the list form
+// Member accepts for node-valued elements (probed live: Value/node items;
+// plain strings are rejected as malformed WOQL JSON-LD).
+func woqlNodeValueList(ids []string) map[string]any {
+	values := make([]map[string]any, len(ids))
+	for i, id := range ids {
+		values[i] = woqlValueNode(id)
+	}
+	return woqlValueList(values...)
 }
 
 // woqlNot negates a subquery (WOQL class reference: Not succeeds when its
@@ -597,22 +670,33 @@ func woqlAtAfter(cutoff string) map[string]any {
 	)
 }
 
+// woqlBindingsAt runs a pattern query pinned to ref ("" = head) and returns
+// the raw solution bindings. ref is a commit id; the commit-addressed path
+// form (local/commit/<id>) is the versioned-read capability.
+func (c *Client) woqlBindingsAt(query map[string]any, ref string) ([]map[string]any, error) {
+	if ref == "" {
+		return c.Woql(query)
+	}
+	return c.WoqlAt(query, "local/commit/"+ref)
+}
+
 // woqlDocsAt runs a pattern query pinned to ref ("" = head) and returns
 // the full documents bound to "Doc", deduplicated by @id (branches are
 // written to yield one solution per document; the dedupe keeps the
 // output contract intact regardless).
 func (c *Client) woqlDocsAt(query map[string]any, ref string) ([]map[string]any, error) {
-	var bindings []map[string]any
-	var err error
-	if ref == "" {
-		bindings, err = c.Woql(query)
-	} else {
-		// The commit-pinned path form (WOQL howto): local/commit/<id>.
-		bindings, err = c.WoqlAt(query, "local/commit/"+ref)
-	}
+	bindings, err := c.woqlBindingsAt(query, ref)
 	if err != nil {
 		return nil, err
 	}
+	return woqlDocsFromBindings(bindings), nil
+}
+
+// woqlDocsFromBindings extracts the full documents bound to "Doc" from
+// solution bindings, deduplicated by @id. Split out so the graph fetch can
+// run its main query through the same injected query seam as the closure
+// probes (snapshot/query-count tests) without a second decode path.
+func woqlDocsFromBindings(bindings []map[string]any) []map[string]any {
 	docs := make([]map[string]any, 0, len(bindings))
 	seen := map[string]bool{}
 	for _, b := range bindings {
@@ -626,7 +710,7 @@ func (c *Client) woqlDocsAt(query map[string]any, ref string) ([]map[string]any,
 		seen[idOf(d)] = true
 		docs = append(docs, d)
 	}
-	return docs, nil
+	return docs
 }
 
 // woqlDocs runs a pattern query at head and returns the full documents
@@ -659,7 +743,7 @@ func (c *Client) MigrationDryRun(ops []map[string]any) (MigrationDryRun, error) 
 		SchemaOperations   int              `json:"schema_operations"`
 		Schema             []map[string]any `json:"schema"`
 	}
-	if err := json.Unmarshal(data, &resp); err != nil {
+	if err := readJSON(data, &resp); err != nil {
 		return MigrationDryRun{}, fmt.Errorf("decode migration dry-run: %w; body: %s", err, truncate(string(data), 300))
 	}
 	return MigrationDryRun{InstanceOperations: resp.InstanceOperations,

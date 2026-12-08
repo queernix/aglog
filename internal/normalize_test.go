@@ -52,9 +52,11 @@ func TestProjectID(t *testing.T) {
 func TestSeedActivityID(t *testing.T) {
 	produced := []string{"Artifact/aaa", "Artifact/bbb"}
 	mentions := []string{"Concept/terminusdb", "Concept/go"}
-	a := SeedActivityID("implement", "built the aglog CLI", produced, mentions)
+	references := []string{"Artifact/instance", "Artifact/role"}
+	a := SeedActivityID("implement", "built the aglog CLI", produced, mentions, references)
 	b := SeedActivityID("implement", "built the aglog CLI",
-		[]string{"Artifact/bbb", "Artifact/aaa"}, []string{"Concept/go", "Concept/terminusdb"})
+		[]string{"Artifact/bbb", "Artifact/aaa"}, []string{"Concept/go", "Concept/terminusdb"},
+		[]string{"Artifact/role", "Artifact/instance"})
 	if a != b {
 		t.Fatalf("set order must not change the seed identity: %q vs %q", a, b)
 	}
@@ -63,10 +65,11 @@ func TestSeedActivityID(t *testing.T) {
 	}
 	// Every identity component matters.
 	distinct := []string{
-		SeedActivityID("verify", "built the aglog CLI", produced, mentions),
-		SeedActivityID("implement", "built something else", produced, mentions),
-		SeedActivityID("implement", "built the aglog CLI", []string{"Artifact/ccc"}, mentions),
-		SeedActivityID("implement", "built the aglog CLI", produced, []string{"Concept/go"}),
+		SeedActivityID("verify", "built the aglog CLI", produced, mentions, references),
+		SeedActivityID("implement", "built something else", produced, mentions, references),
+		SeedActivityID("implement", "built the aglog CLI", []string{"Artifact/ccc"}, mentions, references),
+		SeedActivityID("implement", "built the aglog CLI", produced, []string{"Concept/go"}, references),
+		SeedActivityID("implement", "built the aglog CLI", produced, mentions, []string{"Artifact/instance"}),
 	}
 	for _, d := range distinct {
 		if d == a {
@@ -75,7 +78,7 @@ func TestSeedActivityID(t *testing.T) {
 	}
 	// Same inputs across runs (determinism) — the same seed event twice is
 	// the SAME node (the idempotency contract).
-	if SeedActivityID("implement", "built the aglog CLI", produced, mentions) != a {
+	if SeedActivityID("implement", "built the aglog CLI", produced, mentions, references) != a {
 		t.Fatal("SeedActivityID must be deterministic")
 	}
 }
@@ -103,3 +106,35 @@ func TestNameEntryID(t *testing.T) {
 }
 
 func hasPrefix(s, p string) bool { return len(s) >= len(p) && s[:len(p)] == p }
+
+// TestSeedActivityIDPre007Compatibility pins the migration-007 seed-id
+// rule: the reference component is appended only when non-empty, so an
+// activity without references keeps the exact pre-007 id (an empty
+// trailing component would silently re-key every seeded activity).
+func TestSeedActivityIDPre007Compatibility(t *testing.T) {
+	produced := []string{"Artifact/aaa", "Artifact/bbb"}
+	mentions := []string{"Concept/go", "Concept/terminusdb"}
+	oldAlgorithm := hashID("Activity", "implement", "built the aglog CLI",
+		joinSorted(produced), joinSorted(mentions))
+
+	if got := SeedActivityID("implement", "built the aglog CLI", produced, mentions, nil); got != oldAlgorithm {
+		t.Fatalf("no-reference seed = %q, want the pre-007 id %q", got, oldAlgorithm)
+	}
+	if got := SeedActivityID("implement", "built the aglog CLI", produced, mentions, []string{}); got != oldAlgorithm {
+		t.Fatalf("empty-reference seed = %q, want the pre-007 id %q", got, oldAlgorithm)
+	}
+
+	// Non-empty references still change the id, deterministically and
+	// order-insensitively.
+	refs := []string{"Artifact/instance", "Artifact/role"}
+	a := SeedActivityID("implement", "built the aglog CLI", produced, mentions, refs)
+	b := SeedActivityID("implement", "built the aglog CLI",
+		[]string{"Artifact/bbb", "Artifact/aaa"}, []string{"Concept/terminusdb", "Concept/go"},
+		[]string{"Artifact/role", "Artifact/instance"})
+	if a != b {
+		t.Fatalf("reference set order must not change the seed identity: %q vs %q", a, b)
+	}
+	if a == oldAlgorithm {
+		t.Fatal("a non-empty reference set must change the seed id")
+	}
+}
