@@ -20,11 +20,11 @@ deterministically; the drift guard keeps them honest).
 |---|---|---|
 | **aglog** (this repo) | Go CLI + `serve` + `mcp`, schema, spec + fixtures, reference review queries | **AGPL-3.0** |
 | (COMING SOON!) [`aglog-skills`](https://github.com/queernix/aglog-skills) | The `agent-activity-graph` Hermes skill (source of truth) — installable via `hermes skills install queernix/aglog-skills/agent-activity-graph` | GPL-3.0 |
-| (COMIGN SOON!) [`aglog-apple`](https://github.com/queernix/aglog-apple) | SwiftUI client (macOS now; universal macOS/iPadOS/iOS by design) — vendors this repo's spec + fixtures at a pinned tag | GPL-3.0 |
+| (COMING SOON!) [`aglog-apple`](https://github.com/queernix/aglog-apple) | SwiftUI client (macOS now; universal macOS/iPadOS/iOS by design) — vendors this repo's spec + fixtures at a pinned tag | GPL-3.0 |
 | *future:* `hermes-plugin-aglog` | Desktop-pane plugin (repo root = plugin, per Hermes plugin grammar) | TBD |
 
 ## Install
-
+(COMING SOON)
 Binaries land on the GitHub releases page once published. From source:
 
 ```bash
