@@ -1,0 +1,3 @@
+- Do not commit secrets or compiled binaries to this repo. Ever.  Do not do it
+- All commits with code generated with AI _MUST_ include a co-authored-by trailer with the agent's identity.  The Author _MUST_ be the human who controls the agent.
+- You may not commit to `main` in the upstream repository.  If you are working in a fork, you may do whatever you want and submit a pull request, per your human's instructions.
