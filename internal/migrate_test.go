@@ -139,8 +139,8 @@ func legacyTestDB(t *testing.T) *Client {
 
 // TestMigrationsOrdered pins the registry: ordered, append-only, complete.
 func TestMigrationsOrdered(t *testing.T) {
-	if len(migrations) < 6 {
-		t.Fatalf("registry must carry migrations 001–006, got %d", len(migrations))
+	if len(migrations) < 7 {
+		t.Fatalf("registry must carry migrations 001–007, got %d", len(migrations))
 	}
 	for i, m := range migrations {
 		if m.ID == "" || m.Description == "" || m.DryRun == nil || m.Apply == nil {
@@ -150,12 +150,12 @@ func TestMigrationsOrdered(t *testing.T) {
 			t.Fatalf("registry out of order: %s before %s", migrations[i-1].ID, m.ID)
 		}
 	}
-	want := []string{"001", "002", "003", "004", "005", "006"}
+	want := []string{"001", "002", "003", "004", "005", "006", "007"}
 	for i, id := range want {
 		if migrations[i].ID != id {
-			t.Fatalf("registry must be %v, got [%s %s %s %s %s %s]", want,
+			t.Fatalf("registry must be %v, got %v", want, []string{
 				migrations[0].ID, migrations[1].ID, migrations[2].ID, migrations[3].ID,
-				migrations[4].ID, migrations[5].ID)
+				migrations[4].ID, migrations[5].ID, migrations[6].ID})
 		}
 	}
 	if _, ok := migrationByID("001"); !ok {
@@ -945,25 +945,34 @@ func TestMigration003DryRunSchema(t *testing.T) {
 		t.Fatalf("schema_operations = %d, want 2 (the Concept + Project class docs)", dry.SchemaOperations)
 	}
 	// The expected post-003 schema: the canonical docs as 003 can land
-	// them — the Project doc pruned of names (NameEntry does not exist
-	// yet), the NameEntry class doc absent (005 creates it).
+	// them. Later migrations' classes/properties must be absent:
+	//   - 005's NameEntry class and Project.names,
+	//   - 006's IdentityEntry class, Actor.identities/operated_by,
+	//   - 007's Artifact locator/label/properties/references/part_of and
+	//     Activity/Knowledge.references (the legacy Artifact.path is still
+	//     present at 003 — 007 renames it).
 	schema, err := c.ListSchema()
 	if err != nil {
 		t.Fatal(err)
 	}
 	expected := make([]map[string]any, 0, len(SchemaDocs()))
 	for _, d := range SchemaDocs() {
-		if idOf(d) == "NameEntry" || idOf(d) == "IdentityEntry" {
+		switch idOf(d) {
+		case "NameEntry", "IdentityEntry":
 			continue // 005's / 006's classes, not 003's
+		case "Actor":
+			delete(d, "operated_by")
+		case "Artifact":
+			delete(d, "locator")
+			delete(d, "label")
+			delete(d, "properties")
+			delete(d, "references")
+			delete(d, "part_of")
+			d["path"] = "xsd:string"
+		case "Activity", "Knowledge":
+			delete(d, "references")
 		}
 		d = classDocAgainst(d, schema)
-		if idOf(d) == "Actor" {
-			// classDocAgainst prunes identities (IdentityEntry is not a
-			// class as of 003) but keeps operated_by — its target class
-			// Actor does exist. 006's property is still not 003's to
-			// land: drop it from the expected doc.
-			delete(d, "operated_by")
-		}
 		expected = append(expected, d)
 	}
 	if !schemaDocsEqual(dry.PostSchema, expected) {

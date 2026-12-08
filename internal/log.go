@@ -24,7 +24,10 @@ func CmdLog(args []string) error {
 	detail := fs.String("detail", "", "detail payload: file path, or - for stdin")
 	mentions := fs.String("mentions", "", "comma-separated concept labels")
 	artifacts := fs.String("artifacts", "", "comma-separated produced file paths")
-	artifactsKind := fs.String("artifact-kind", "", "kind for created artifacts (report|code|config|data)")
+	artifactLocators := fs.String("locator", "", "comma-separated artifact locators to mark produced (alias: --path)")
+	artifactPathAlias := fs.String("path", "", "alias for --locator")
+	artifactsKind := fs.String("artifact-kind", "", "kind for created artifacts (report|code|config|data or a namespaced external-object kind)")
+	references := fs.String("references", "", "comma-separated Artifact ids this activity is about (external-object edges; validated to exist)")
 	relatedTo := fs.String("related-to", "", "comma-separated related Activity ids")
 	partOf := fs.String("part-of", "", "parent Activity id")
 	sessionID := fs.String("session", "", "override session id (default: state file)")
@@ -62,21 +65,35 @@ func CmdLog(args []string) error {
 	if *outcome != "" && !slices.Contains(activityOutcomes, *outcome) {
 		return fmt.Errorf("unknown outcome %q (allowed: %s)", *outcome, strings.Join(activityOutcomes, ", "))
 	}
-	// PINNED DECISION (Task 18e, RECONCILED in 18f): --repo requires
-	// --artifacts OR --commit — the repository edge attaches to the entry's
-	// artifacts (file paths via --artifacts, the commit artifact via
-	// --commit); with neither there would be nothing to attach and user
-	// intent would be dropped. Checked before any write so no partial
-	// state is recorded.
-	if *repo != "" && *artifacts == "" && *commit == "" {
-		return errors.New("--repo requires --artifacts or --commit (the repository edge attaches to the entry's artifacts)")
+	// --path is a compatibility alias for --locator (the migration-007
+	// rename); both spellings resolve to the same locator set.
+	locatorCSV, err := resolveLocatorAlias(*artifactLocators, *artifactPathAlias)
+	if err != nil {
+		return err
 	}
-	// PINNED DECISION (Task 18f): --commit together with --artifacts is a
-	// usage error — --commit pins exactly ONE commit artifact (path = hash);
-	// file paths belong to --artifacts. Checked before any write so no
-	// partial state is recorded.
-	if *commit != "" && *artifacts != "" {
-		return errors.New("--commit cannot be combined with --artifacts (log file paths with --artifacts, a repo state with --commit)")
+	// Normalize BEFORE the reconciled guards (the mcpLogTool rule): the raw
+	// flag strings are not a valid proxy for "will write an artifact" when
+	// entries may be blank — `--artifacts ' , '` would satisfy a raw-string
+	// guard while the write loop below drops every entry, and
+	// `--locator ' , '` would trip the commit-exclusivity guard despite
+	// producing an empty locator list. Both guards and both write loops
+	// consume these same normalized slices.
+	artifactPaths := splitCSV(*artifacts)
+	locatorValues := splitCSV(locatorCSV)
+	// PINNED DECISION (Task 18e, RECONCILED in 18f/007): --repo requires
+	// --artifacts, --locator or --commit — the repository edge attaches to
+	// the entry's artifacts; with none there would be nothing to attach and
+	// user intent would be dropped. Checked before any write so no partial
+	// state is recorded.
+	if *repo != "" && len(artifactPaths) == 0 && len(locatorValues) == 0 && *commit == "" {
+		return errors.New("--repo requires --artifacts, --locator or --commit (the repository edge attaches to the entry's artifacts)")
+	}
+	// PINNED DECISION (Task 18f): --commit together with --artifacts or
+	// --locator is a usage error — --commit pins exactly ONE commit
+	// artifact; file paths/locators belong to --artifacts/--locator.
+	// Checked before any write so no partial state is recorded.
+	if *commit != "" && (len(artifactPaths) > 0 || len(locatorValues) > 0) {
+		return errors.New("--commit cannot be combined with --artifacts/--locator (log file paths with --artifacts, a repo state with --commit)")
 	}
 
 	st, found, err := ReadState()
@@ -106,6 +123,14 @@ func CmdLog(args []string) error {
 	}
 
 	c := NewClient(LoadConfig())
+	// --references (migration 007): the external-object artifacts this
+	// activity is about. Validate existence (and Artifact type) BEFORE any
+	// write — the Activity references edge must never point at a missing
+	// document (a schema-valid insert would be the only other outcome).
+	referenceIDs, err := validateArtifactReferences(c, splitCSV(*references))
+	if err != nil {
+		return err
+	}
 	// ONE commit per logical event (Task 18h): every document of this
 	// entry — new actors, concepts, the repository, the artifacts (with
 	// their commit pin / repository edge inline on creation), and the
@@ -135,10 +160,11 @@ func CmdLog(args []string) error {
 	}
 	var artifactIDs []string
 	// --commit (Task 18f): pin the repo state as exactly ONE artifact
-	// {path: hash, commit: hash}, with the repository edge when --repo is
-	// given. Mutually exclusive with --artifacts (checked above). The pin
-	// and edge ride INLINE on a created artifact; a pre-existing artifact
-	// keeps its stored document and the pins land as residual Replaces.
+	// {locator: hash, commit: hash}, with the repository edge when --repo is
+	// given. Mutually exclusive with --artifacts/--locator (checked above).
+	// The pin and edge ride INLINE on a created artifact; a pre-existing
+	// artifact keeps its stored document and the pins land as residual
+	// Replaces.
 	if *commit != "" {
 		id, err := b.addArtifact(*commit, *artifactsKind, *commit, repoID, actor)
 		if err != nil {
@@ -146,8 +172,18 @@ func CmdLog(args []string) error {
 		}
 		artifactIDs = append(artifactIDs, id)
 	}
-	for _, p := range splitCSV(*artifacts) {
+	for _, p := range artifactPaths {
 		id, err := b.addArtifact(p, *artifactsKind, "", repoID, actor)
+		if err != nil {
+			return err
+		}
+		artifactIDs = append(artifactIDs, id)
+	}
+	// --locator/--path (migration 007): locators are the general identity
+	// of the Artifact envelope (ARNs are stable ids), so log can mark an
+	// external object as produced exactly like a file path.
+	for _, locator := range locatorValues {
+		id, err := b.addArtifact(locator, *artifactsKind, "", repoID, actor)
 		if err != nil {
 			return err
 		}
@@ -188,13 +224,21 @@ func CmdLog(args []string) error {
 	if rel := splitCSV(*relatedTo); len(rel) > 0 {
 		doc["related_to"] = rel
 	}
+	if len(referenceIDs) > 0 {
+		// references (migration 007): the external-object artifacts this
+		// activity is about. Explicit Set when non-empty; omitted when empty
+		// (the Set is insert-optional and an empty reference set is noise).
+		doc["references"] = referenceIDs
+	}
 	if *outcome != "" {
 		doc["outcome"] = *outcome
 	}
 	// --seed: the identity-derived id (see the flag). Supplied BEFORE the
-	// batch's other adds so the flush's primary carries it.
+	// batch's other adds so the flush's primary carries it. The reference
+	// set is part of the identity (migration 007): an activity about
+	// instance A must not converge with one about instance B.
 	if *seed {
-		doc["@id"] = SeedActivityID(*kind, *summary, artifactIDs, mentionIDs)
+		doc["@id"] = SeedActivityID(*kind, *summary, artifactIDs, mentionIDs, referenceIDs)
 	}
 
 	// ONE commit for the whole event: the batch's array POST carries the

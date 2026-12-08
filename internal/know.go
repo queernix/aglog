@@ -15,6 +15,10 @@ func CmdKnow(args []string) error {
 	detail := fs.String("detail", "", "detail payload: file path, or - for stdin")
 	supersedes := fs.String("supersedes", "", "Knowledge id this replaces")
 	in := fs.String("in", "", "Activity id this was discovered in (default: last logged activity)")
+	// --references (migration 007): the external-object artifacts this
+	// lesson is about. Validated to exist + be Artifacts before any write,
+	// exactly like `aglog log --references`.
+	references := fs.String("references", "", "comma-separated Artifact ids this knowledge is about (external-object edges; validated to exist)")
 	// --seed: the identity-derived Knowledge id (SeedKnowledgeID) — the
 	// fixture/acceptance path (log's --seed twin: the same seed twice is
 	// the SAME node).
@@ -32,7 +36,7 @@ func CmdKnow(args []string) error {
 	}
 	rest := fs.Args()
 	if len(rest) != 1 || rest[0] == "" {
-		return errors.New(`usage: aglog know "statement" [--about a,b]`)
+		return errors.New(`usage: aglog know "statement" [--about a,b] [--references id,...]`)
 	}
 	statement := strings.TrimSpace(rest[0])
 
@@ -49,6 +53,13 @@ func CmdKnow(args []string) error {
 	}
 
 	c := NewClient(LoadConfig())
+	// --references (migration 007): validate existence + Artifact type
+	// BEFORE any write (the log --references rule) — a Knowledge
+	// references edge must never point at a missing or wrong-type document.
+	referenceIDs, err := validateArtifactReferences(c, splitCSV(*references))
+	if err != nil {
+		return err
+	}
 	// ONE commit per logical event (Task 18h): the about-concepts and the
 	// Knowledge doc land together in a single array POST with the logical
 	// message.
@@ -73,6 +84,12 @@ func CmdKnow(args []string) error {
 	}
 	if *supersedes != "" {
 		doc["supersedes"] = *supersedes
+	}
+	if len(referenceIDs) > 0 {
+		// references (migration 007): external-object artifacts this
+		// knowledge is about. Explicit Set when non-empty; omitted when
+		// empty (the log --references shape).
+		doc["references"] = referenceIDs
 	}
 	disc := *in
 	if disc == "" && found {

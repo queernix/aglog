@@ -342,6 +342,8 @@ but it is worth a podman/libkrun issue report if it persists.
 ```
 aglog migrate list              # registry vs applied migrations
 aglog migrate <id> [--dry-run]  # apply (or preview) one schema migration
+# 007 crash-resume (already-007 schema, no MigrationRecord/007):
+aglog migrate 007 --accept-migrated-state
 ```
 
 Live example (**TESTED 2026-12-02**, post-Actor baseline):
@@ -361,6 +363,16 @@ Live example (**TESTED 2026-12-02**, post-Actor baseline):
   pinned by init ≡ migrate-to-head instead).
 - Applied migrations are recorded natively in the commit log (the
   `ValidCommit` migration field) — the commit log IS the migration ledger.
+- **007 resume honesty (`--accept-migrated-state`).** If the schema is
+  already at 007 but `MigrationRecord/007` is absent, the native migration
+  landed while the record did not (a crash between apply and record). The
+  pre-migration locator snapshot is then unavailable, so locator
+  preservation cannot be proven — the default `aglog migrate 007` REFUSES
+  to auto-record rather than comparing the current state to itself. After
+  inspecting the Artifacts, `aglog migrate 007 --accept-migrated-state`
+  records the migration using only the checks that are still possible:
+  canonical 007 schema, no legacy `path`, and a locator on every Artifact.
+  It never substitutes for the normal pre/post locator verification.
 - Migrations apply through the engine's native `POST /api/migration` surface
   in one atomic commit; a migration spanning several commits writes its
   `MigrationRecord` only after all steps succeed (a partial failure re-applies
@@ -528,7 +540,10 @@ Runtime writes stay UuidV7-honest (two identical summaries at different times
 are two real activities). The SEED path — acceptance runs and fixtures —
 passes `--seed` to `aglog log` / `aglog know`: the document id derives from
 the event's identity (sha256-16 of kind, summary, sorted produced ids and
-sorted mention ids — the `ArtifactID` convention), so re-playing the same
+sorted mention ids, plus — only when the activity has `references` (e.g.
+`log --seed --references id,...`) — a final component of the sorted
+reference ids; the conditional component keeps pre-007 seed ids unchanged
+— the `ArtifactID` convention), so re-playing the same
 seed against the same database is a no-op (the same node, no duplicate).
 This is the fix for the 14 identical acceptance activities in the live DB;
 the live cleanup is a separate operator pass.

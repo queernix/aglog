@@ -2,6 +2,7 @@ package internal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -30,6 +31,7 @@ type (
 	mcpOutcome       string // activityOutcomes (log.go)
 	mcpActorType     string // actorTypes (migrate.go)
 	mcpSessionAction string // start|end (session.go CmdSession)
+	mcpPredicate     string // predicateCardinality keys (link.go)
 )
 
 // --- aglog_query -----------------------------------------------------------
@@ -161,10 +163,15 @@ type mcpLogIn struct {
 	Summary   string     `json:"summary" jsonschema:"one-line summary"`
 	Detail    string     `json:"detail,omitempty" jsonschema:"detail payload (inline text)"`
 	Mentions  []string   `json:"mentions,omitempty" jsonschema:"concept labels to mention"`
-	Artifacts []string   `json:"artifacts,omitempty" jsonschema:"produced file paths"`
-	Outcome   mcpOutcome `json:"outcome,omitempty" jsonschema:"ok|failed|blocked — structured result of this activity"`
-	Commit    string     `json:"commit,omitempty" jsonschema:"commit hash — pins the repo state as one artifact"`
-	Repo      string     `json:"repo,omitempty" jsonschema:"repository slug — attaches Artifact.repository to every artifact of this entry"`
+	Artifacts []string   `json:"artifacts,omitempty" jsonschema:"produced artifact locators (path/ARN/URI) — the generic Artifact identity; use aglog_artifact to attach kind/label/properties"`
+	// Locator mirrors the CLI's --locator: locators to mark as produced
+	// (same Artifact identity/upsert semantics as artifacts). It exists
+	// so MCP callers can use the CLI's spelling for the same operation.
+	Locator    []string   `json:"locator,omitempty" jsonschema:"produced artifact locators (path/ARN/URI), same semantics as CLI --locator"`
+	References []string   `json:"references,omitempty" jsonschema:"Artifact ids this activity is about (Activity.references; validated to exist)"`
+	Outcome    mcpOutcome `json:"outcome,omitempty" jsonschema:"ok|failed|blocked — structured result of this activity"`
+	Commit     string     `json:"commit,omitempty" jsonschema:"commit hash — pins the repo state as one artifact"`
+	Repo       string     `json:"repo,omitempty" jsonschema:"repository slug — attaches Artifact.repository to every artifact of this entry"`
 	// Actors (Task 18g): activity-level attribution, mirroring the CLI's
 	// repeatable --actor flag — each entry is "name" (pre-existing actor)
 	// or "name:type" (may create a new actor with explicit provenance).
@@ -173,13 +180,31 @@ type mcpLogIn struct {
 }
 
 type mcpLogOut struct {
-	ID string `json:"id"`
+	ID         string   `json:"id"`
+	References []string `json:"references,omitempty"`
+	Produced   []string `json:"produced,omitempty"`
+}
+
+// normalizeMCPLocators applies the CLI splitCSV semantics to MCP array
+// entries: trim surrounding whitespace and drop empty entries. The MCP
+// schema has no length constraint, so a blank locator must be removed
+// BEFORE validation and writes — otherwise it would be counted by the
+// repo/commit guards yet skipped by the write loop, or (worse) mint an
+// Artifact with an empty locator from artifacts:[”].
+func normalizeMCPLocators(entries []string) []string {
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			out = append(out, entry)
+		}
+	}
+	return out
 }
 
 // mcpLogTool records one Activity in the active session — CmdLog (log.go)
 // without the flag/stdin plumbing: same vocabularies, same reconciled
-// rules (repo requires artifacts-or-commit; commit is exclusive with
-// artifacts), same state-file binding, same document shape.
+// rules (repo requires artifacts/locator-or-commit; commit is exclusive
+// with artifacts/locator), same state-file binding, same document shape.
 func mcpLogTool(_ context.Context, _ *mcp.CallToolRequest, in mcpLogIn) (*mcp.CallToolResult, mcpLogOut, error) {
 	kind := string(in.Kind)
 	if !slices.Contains(activityKinds, kind) {
@@ -192,13 +217,17 @@ func mcpLogTool(_ context.Context, _ *mcp.CallToolRequest, in mcpLogIn) (*mcp.Ca
 	if outcome != "" && !slices.Contains(activityOutcomes, outcome) {
 		return nil, mcpLogOut{}, fmt.Errorf("unknown outcome %q (allowed: %s)", outcome, strings.Join(activityOutcomes, ", "))
 	}
+	// Normalize BEFORE the reconciled guards: len(in.Artifacts) is not a
+	// valid proxy for "will write an artifact" when entries may be blank.
+	artifactLocators := normalizeMCPLocators(in.Artifacts)
+	locatorValues := normalizeMCPLocators(in.Locator)
 	// The CLI's reconciled rules (log.go, Tasks 18e/18f), checked before
 	// any write so no partial state is recorded.
-	if in.Repo != "" && len(in.Artifacts) == 0 && in.Commit == "" {
-		return nil, mcpLogOut{}, errors.New("repo requires artifacts or commit (the repository edge attaches to the entry's artifacts)")
+	if in.Repo != "" && len(artifactLocators) == 0 && len(locatorValues) == 0 && in.Commit == "" {
+		return nil, mcpLogOut{}, errors.New("repo requires artifacts, locator or commit (the repository edge attaches to the entry's artifacts)")
 	}
-	if in.Commit != "" && len(in.Artifacts) > 0 {
-		return nil, mcpLogOut{}, errors.New("commit cannot be combined with artifacts (log file paths with artifacts, a repo state with commit)")
+	if in.Commit != "" && (len(artifactLocators) > 0 || len(locatorValues) > 0) {
+		return nil, mcpLogOut{}, errors.New("commit cannot be combined with artifacts or locator (log file paths with artifacts, a repo state with commit)")
 	}
 
 	st, found, err := ReadState()
@@ -218,6 +247,13 @@ func mcpLogTool(_ context.Context, _ *mcp.CallToolRequest, in mcpLogIn) (*mcp.Ca
 	}
 
 	c := NewClient(LoadConfig())
+	// references (migration 007): validate existence + Artifact type
+	// BEFORE any collect-write — the CLI --references rule, so a bad
+	// reference records nothing at all.
+	referenceIDs, err := validateArtifactReferences(c, in.References)
+	if err != nil {
+		return nil, mcpLogOut{}, err
+	}
 	// ONE commit per logical event (Task 18h): the CLI's batched write
 	// path, mirrored here — the MCP tools inherit the same cadence.
 	b := newWriteBatch(c)
@@ -248,8 +284,17 @@ func mcpLogTool(_ context.Context, _ *mcp.CallToolRequest, in mcpLogIn) (*mcp.Ca
 		}
 		artifactIDs = append(artifactIDs, id)
 	}
-	for _, p := range in.Artifacts {
+	for _, p := range artifactLocators {
 		id, err := b.addArtifact(p, "", "", repoID, actor)
+		if err != nil {
+			return nil, mcpLogOut{}, err
+		}
+		artifactIDs = append(artifactIDs, id)
+	}
+	// locator (migration 007) mirrors the CLI's --locator: the same
+	// locator-keyed upsert, marking the external object as produced.
+	for _, locator := range locatorValues {
+		id, err := b.addArtifact(locator, "", "", repoID, actor)
 		if err != nil {
 			return nil, mcpLogOut{}, err
 		}
@@ -276,6 +321,11 @@ func mcpLogTool(_ context.Context, _ *mcp.CallToolRequest, in mcpLogIn) (*mcp.Ca
 	if outcome != "" {
 		doc["outcome"] = outcome
 	}
+	if len(referenceIDs) > 0 {
+		// references (migration 007): the external-object artifacts this
+		// activity is about — distinct from `produced`.
+		doc["references"] = referenceIDs
+	}
 	// actors was resolved before any collect-write (see above).
 	doc["actors"] = actorIDs
 	// ONE commit for the whole event (Task 18h) — the batch's array POST
@@ -288,19 +338,21 @@ func mcpLogTool(_ context.Context, _ *mcp.CallToolRequest, in mcpLogIn) (*mcp.Ca
 	if err := WriteState(st); err != nil {
 		return nil, mcpLogOut{}, err
 	}
-	return nil, mcpLogOut{ID: id}, nil
+	return nil, mcpLogOut{ID: id, References: referenceIDs, Produced: artifactIDs}, nil
 }
 
 // --- aglog_know ------------------------------------------------------------
 
 type mcpKnowIn struct {
-	Statement string   `json:"statement" jsonschema:"durable lesson statement"`
-	About     []string `json:"about,omitempty" jsonschema:"concept labels the statement is about"`
-	Detail    string   `json:"detail,omitempty" jsonschema:"detail payload (inline text)"`
+	Statement  string   `json:"statement" jsonschema:"durable lesson statement"`
+	About      []string `json:"about,omitempty" jsonschema:"concept labels the statement is about"`
+	Detail     string   `json:"detail,omitempty" jsonschema:"detail payload (inline text)"`
+	References []string `json:"references,omitempty" jsonschema:"Artifact ids this knowledge is about (Knowledge.references; validated to exist)"`
 }
 
 type mcpKnowOut struct {
-	ID string `json:"id"`
+	ID         string   `json:"id"`
+	References []string `json:"references,omitempty"`
 }
 
 // mcpKnowTool records a durable lesson — CmdKnow (know.go) without the
@@ -324,6 +376,12 @@ func mcpKnowTool(_ context.Context, _ *mcp.CallToolRequest, in mcpKnowIn) (*mcp.
 	}
 
 	c := NewClient(LoadConfig())
+	// references (migration 007): validate existence + Artifact type
+	// BEFORE any collect-write — the CLI --references rule.
+	referenceIDs, err := validateArtifactReferences(c, in.References)
+	if err != nil {
+		return nil, mcpKnowOut{}, err
+	}
 	// ONE commit per logical event (Task 18h) — the CLI's batched write
 	// path, mirrored here.
 	b := newWriteBatch(c)
@@ -340,6 +398,11 @@ func mcpKnowTool(_ context.Context, _ *mcp.CallToolRequest, in mcpKnowIn) (*mcp.
 	if in.Detail != "" {
 		doc["detail"] = in.Detail
 	}
+	if len(referenceIDs) > 0 {
+		// references (migration 007): the external-object artifacts this
+		// knowledge is about — distinct from `about` (Concepts).
+		doc["references"] = referenceIDs
+	}
 	if found {
 		if disc := st.LastActivityID; disc != "" {
 			doc["discovered_in"] = disc
@@ -349,7 +412,121 @@ func mcpKnowTool(_ context.Context, _ *mcp.CallToolRequest, in mcpKnowIn) (*mcp.
 	if err != nil {
 		return nil, mcpKnowOut{}, err
 	}
-	return nil, mcpKnowOut{ID: id}, nil
+	return nil, mcpKnowOut{ID: id, References: referenceIDs}, nil
+}
+
+// --- aglog_artifact ---------------------------------------------------------
+
+type mcpArtifactIn struct {
+	Kind    string `json:"kind" jsonschema:"namespaced kind, e.g. aws:ec2:instance (required)"`
+	Locator string `json:"locator" jsonschema:"stable external-object locator: path, ARN or URI (required)"`
+	Label   string `json:"label,omitempty" jsonschema:"human display label"`
+	// Properties is raw JSON, not map[string]any: sys:JSON accepts any
+	// JSON value (object, array, scalar, null), and decoding into
+	// map[string]any would both reject non-objects and round numbers to
+	// float64. The handler decodes it with UseNumber. RawMessage is nil
+	// when the field is absent and holds the literal "null" for an
+	// explicit null, so the two stay distinguishable.
+	Properties json.RawMessage `json:"properties,omitempty" jsonschema:"arbitrary JSON value stored as sys:JSON properties"`
+}
+
+type mcpArtifactOut struct {
+	ID         string `json:"id"`
+	Locator    string `json:"locator"`
+	Kind       string `json:"kind"`
+	Label      string `json:"label,omitempty"`
+	Properties any    `json:"properties"`
+}
+
+// mcpArtifactTool is the MCP twin of `aglog artifact add`: the same shared
+// upsert core (artifactUpsert), no timestamp, no project/session. It writes
+// exactly one Artifact by locator; project visibility is link-derived —
+// attach the artifact with aglog_log references/locator or aglog_link.
+func mcpArtifactTool(_ context.Context, _ *mcp.CallToolRequest, in mcpArtifactIn) (*mcp.CallToolResult, mcpArtifactOut, error) {
+	if strings.TrimSpace(in.Kind) == "" || strings.TrimSpace(in.Locator) == "" {
+		return nil, mcpArtifactOut{}, errors.New("artifact requires kind and locator")
+	}
+	// properties is arbitrary JSON (sys:JSON), so decode the raw input
+	// with UseNumber: map[string]any would reject arrays/scalars/null and
+	// float64 would round integers > 2^53.
+	hasProps := in.Properties != nil
+	var props any
+	if hasProps {
+		if err := readJSON(in.Properties, &props); err != nil {
+			return nil, mcpArtifactOut{}, fmt.Errorf("invalid properties JSON: %w", err)
+		}
+	}
+	c := NewClient(LoadConfig())
+	id, err := artifactUpsert(c, artifactUpsertInput{
+		Locator: in.Locator, Kind: in.Kind, Label: in.Label,
+		Properties: props, HasProperties: hasProps,
+	}, "aglog")
+	if err != nil {
+		return nil, mcpArtifactOut{}, err
+	}
+	// Echo the stored envelope so the caller sees the round-tripped
+	// kind/label/properties (including values preserved across an
+	// upsert that omitted them). A successful write followed by an
+	// unreadable/missing document is a TOOL error, not a success with
+	// empty required fields.
+	doc, found, err := c.GetOne(id)
+	if err != nil {
+		return nil, mcpArtifactOut{}, fmt.Errorf("artifact %s written but read-back failed: %w", id, err)
+	}
+	if !found {
+		return nil, mcpArtifactOut{}, fmt.Errorf("artifact %s written but missing on read-back", id)
+	}
+	art := parseArtifact(doc)
+	out := mcpArtifactOut{ID: id, Locator: art.Locator(), Kind: art.Kind(), Label: art.Label()}
+	if art.HasProperties() {
+		stored := art.Properties()
+		if stored == nil {
+			// omitempty on an interface would drop an explicit JSON null;
+			// RawMessage keeps the key present with a null value.
+			out.Properties = json.RawMessage("null")
+		} else {
+			out.Properties = stored
+		}
+	}
+	return nil, out, nil
+}
+
+// --- aglog_link -------------------------------------------------------------
+
+type mcpLinkIn struct {
+	Subject   string       `json:"subject" jsonschema:"subject document id (e.g. Artifact/..., Knowledge/...)"`
+	Predicate mcpPredicate `json:"predicate" jsonschema:"edge predicate from the CLI link whitelist (references, part_of, ...)"`
+	Object    string       `json:"object" jsonschema:"object document id"`
+}
+
+type mcpLinkOut struct {
+	Result    string `json:"result"`
+	Subject   string `json:"subject"`
+	Predicate string `json:"predicate"`
+	Object    string `json:"object"`
+}
+
+// mcpLinkTool mirrors `aglog link`: ApplyLink is the single implementation
+// (same whitelist, existence checks and atomic WOQL mutation), so agents
+// can create the migration-007 edges Artifact.references,
+// Artifact.part_of and Knowledge.references. Project visibility is
+// link-derived: linking an in-scope Activity/Knowledge to an Artifact
+// brings it — plus its references/part_of closure — into that project's
+// graph.
+func mcpLinkTool(_ context.Context, _ *mcp.CallToolRequest, in mcpLinkIn) (*mcp.CallToolResult, mcpLinkOut, error) {
+	if strings.TrimSpace(in.Subject) == "" || strings.TrimSpace(in.Object) == "" {
+		return nil, mcpLinkOut{}, errors.New("link requires subject, predicate and object")
+	}
+	pred := string(in.Predicate)
+	if _, ok := predicateCardinality[pred]; !ok {
+		return nil, mcpLinkOut{}, sentinelErrorf(ErrPredicateNotAllowed,
+			"unknown predicate %q (allowed: %s)", pred, allowedPredicates())
+	}
+	result, err := ApplyLink(NewClient(LoadConfig()), in.Subject, pred, in.Object, "")
+	if err != nil {
+		return nil, mcpLinkOut{}, err
+	}
+	return nil, mcpLinkOut{Result: result, Subject: in.Subject, Predicate: pred, Object: in.Object}, nil
 }
 
 // --- aglog_session ---------------------------------------------------------
@@ -525,35 +702,59 @@ var (
 		reflect.TypeFor[mcpLogKind](): mcpEnumSchema(activityKinds),
 		reflect.TypeFor[mcpOutcome](): mcpEnumSchema(activityOutcomes),
 	})
+	mcpKnowInSchema = mcpInputSchema[mcpKnowIn](nil)
+	// json.RawMessage is a byte slice to the schema inferencer; override
+	// it to the unrestricted schema so the nested properties value may be
+	// ANY JSON (object, array, scalar, null) while the tool's top-level
+	// schema stays additionalProperties:false.
+	mcpArtifactInSchema = mcpInputSchema[mcpArtifactIn](map[reflect.Type]*jsonschema.Schema{
+		reflect.TypeFor[json.RawMessage](): {},
+	})
+	mcpLinkInSchema = mcpInputSchema[mcpLinkIn](map[reflect.Type]*jsonschema.Schema{
+		reflect.TypeFor[mcpPredicate](): mcpEnumSchema(predicateList()),
+	})
 	mcpSessionInSchema = mcpInputSchema[mcpSessionIn](map[reflect.Type]*jsonschema.Schema{
 		reflect.TypeFor[mcpSessionAction](): mcpEnumSchema([]string{"start", "end"}),
 		reflect.TypeFor[mcpActorType]():     mcpEnumSchema(actorTypes),
 	})
 )
 
-// NewMCPServer builds the aglog MCP server: four typed tools over the
+// NewMCPServer builds the aglog MCP server: six typed tools over the
 // domain core. JSON schemas are generated from the input structs (the
 // SDK's AddTool inference); the vocabularies surface as real enums.
-// aglog_link is deferred to v2 (plan Task 19b) — curation stays with the
-// weekly review cron for now.
+// Migration-007 semantics are first-class: aglog_artifact upserts the
+// generic external-object envelope, aglog_log/aglog_know carry
+// references, and aglog_link curates references/part_of so project
+// visibility stays link-derived.
 func NewMCPServer() *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "aglog", Version: aglogVersion}, nil)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "aglog_query",
-		Description: "Hybrid search (vector + term fallback) over Knowledge and Activity documents in the agent activity graph. Returns structured hits: id, type, statement/summary, at, about (concept labels).",
+		Description: "Hybrid search (vector + term fallback) over Knowledge and Activity documents in the agent activity graph. Returns structured hits: id, type, statement/summary, at, about (concept labels). Only prose classes are embedded — the migration-007 Artifact envelope is identifier-shaped, so discover artifacts through aglog_artifact/aglog_link and the graph, not search. Activity.references and Knowledge.references are external-object edges, not search text.",
 	}, mcpQueryTool)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "aglog_log",
-		Description: "Record one Activity in the active session (kind: decide|document|fix|implement|investigate|verify). actors are attribution entries (name, or name:type to create a new actor with explicit provenance; absent = the session's primary actor). repo attaches to the entry's artifacts and requires artifacts or commit; commit (a repo-state pin) cannot be combined with artifacts.",
+		Description: "Record one Activity in the active session (kind: decide|document|fix|implement|investigate|verify). actors are attribution entries (name, or name:type to create a new actor with explicit provenance; absent = the session's primary actor). artifacts and locator are produced Artifact locators (path/ARN/URI — the generic migration-007 identity); use aglog_artifact to attach kind/label/properties to one. references are Artifact ids the activity is ABOUT (Activity.references, validated to exist), distinct from produced. repo requires artifacts/locator or commit; commit (a repo-state pin) cannot be combined with artifacts/locator. There is no project/session parameter: project visibility is link-derived — an in-scope activity's produced/references edges bring artifacts into the project graph.",
 		InputSchema: mcpLogInSchema,
 	}, mcpLogTool)
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "aglog_know",
-		Description: "Record a durable lesson (Knowledge), attributed to the active session's last activity.",
+		Description: "Record a durable lesson (Knowledge), attributed to the active session's last activity. about names Concepts; references are Artifact ids the lesson is about (Knowledge.references, validated to exist) — the migration-007 external-object edge, distinct from about. Project visibility is link-derived through discovered_in and references; there is no project parameter.",
+		InputSchema: mcpKnowInSchema,
 	}, mcpKnowTool)
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "aglog_artifact",
+		Description: "Upsert one generic external-object Artifact by locator (path/ARN/URI — migration 007's stable identity, ArtifactID = sha256(locator)[:16]). kind and locator are required; label (display name) and properties (any JSON value — object, array, scalar or null — stored as sys:JSON) are optional. No timestamp parameter. Artifact.references (Set) and Artifact.part_of (single containment) are object-graph edges created with aglog_link. There is no project/session parameter and no synthetic activity: project visibility is link-derived — attach the artifact from an in-scope Activity/Knowledge with aglog_log references/locator or aglog_link.",
+		InputSchema: mcpArtifactInSchema,
+	}, mcpArtifactTool)
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "aglog_link",
+		Description: "Create one edge between existing documents, mirroring the CLI's `aglog link` (subject, predicate, object; same whitelist, existence checks and atomic WOQL mutation). predicate must be one of the CLI's curatable rels: " + allowedPredicates() + ". references (Set) creates Activity/Knowledge/Artifact → Artifact edges; part_of (single) creates Activity→Activity or Artifact→Artifact containment — the migration-007 edges agents use for Artifact.references, Artifact.part_of and Knowledge.references. The graph renders 17 link.rel values (the 16 curatable rels above plus structural operated_by); references is the 17th graph rel, while operated_by (the 16th) is structural tenancy and deliberately not curatable. Project visibility is link-derived: linking an in-scope Activity/Knowledge to an Artifact brings it plus its references/part_of closure into that project's graph.",
+		InputSchema: mcpLinkInSchema,
+	}, mcpLinkTool)
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "aglog_session",
-		Description: "Start or end a work session in this directory. start names the primary actor (actor, actor_type: agent|human|automation, default agent) and binds the session to .aglog-session.json exactly as the CLI; end stamps ended_at and refuses further log/know until a new start.",
+		Description: "Start or end a work session in this directory. start names the primary actor (actor, actor_type: agent|human|automation, default agent) and binds the session to .aglog-session.json exactly as the CLI; end stamps ended_at and refuses further log/know until a new start. Sessions bind actor/project only — migration-007 Artifacts are not session-scoped; their project visibility is link-derived through Activity/Knowledge references/produced and aglog_link.",
 		InputSchema: mcpSessionInSchema,
 	}, mcpSessionTool)
 	return s
