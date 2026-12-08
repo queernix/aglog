@@ -164,6 +164,79 @@ func TestLogRejectsUnknownKind(t *testing.T) {
 	}
 }
 
+// TestLogGuardsNormalizeBlankCSV pins the CLI guard/write parity with
+// mcpLogTool: both reconciled guards consume splitCSV-normalized lists, so
+// a blank-only --artifacts/--locator cannot satisfy (or trip) a guard while
+// the write loop silently drops every entry.
+func TestLogGuardsNormalizeBlankCSV(t *testing.T) {
+	setupCmdDB(t)
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Blank CSV Guards"}); err != nil {
+		t.Fatal(err)
+	}
+	c := NewClient(LoadConfig())
+	activityCount := func() int {
+		t.Helper()
+		acts, err := c.Activities()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(acts)
+	}
+
+	// --repo + blank-only --artifacts: normalization empties the list, so
+	// the repo guard must reject BEFORE any write (no activity, no repo,
+	// no empty-locator artifact).
+	before := activityCount()
+	err := CmdLog([]string{"--kind", "implement", "--summary", "repo blank artifacts",
+		"--repo", "aglog", "--artifacts", " , "})
+	if err == nil || !strings.Contains(err.Error(), "--repo requires") {
+		t.Fatalf("--repo with blank --artifacts must error naming the requirement, got: %v", err)
+	}
+	if after := activityCount(); after != before {
+		t.Fatalf("repo/blank-artifacts guard must not record an activity: %d -> %d", before, after)
+	}
+	if _, found, _ := c.GetOne("Repository/aglog"); found {
+		t.Fatal("repo guard must run before the Repository write")
+	}
+	if arts, err := c.Artifacts(); err != nil || len(arts) != 0 {
+		t.Fatalf("blank --artifacts must mint no artifacts: %v (err %v)", arts, err)
+	}
+
+	// --commit + blank-only --locator: the empty locator list must not trip
+	// the commit-exclusivity guard, and no empty-locator artifact is written.
+	if err := CmdLog([]string{"--kind", "verify", "--summary", "commit blank locator",
+		"--commit", "abc1234", "--locator", " , "}); err != nil {
+		t.Fatalf("--commit with a blank --locator must succeed: %v", err)
+	}
+	art, found, err := c.GetOne(ArtifactID("abc1234"))
+	if err != nil || !found {
+		t.Fatalf("commit artifact missing: found=%v err=%v", found, err)
+	}
+	if str(art, "locator") != "abc1234" || str(art, "commit") != "abc1234" {
+		t.Fatalf("commit artifact must pin locator=commit=abc1234: %v", art)
+	}
+	if arts, err := c.Artifacts(); err != nil {
+		t.Fatal(err)
+	} else {
+		for _, a := range arts {
+			if a.Locator() == "" {
+				t.Fatalf("blank --locator minted an empty-locator artifact: %v", a.Raw())
+			}
+		}
+	}
+
+	// --repo + blank-only --locator: same normalized repo guard, no write.
+	before = activityCount()
+	err = CmdLog([]string{"--kind", "fix", "--summary", "repo blank locator",
+		"--repo", "aglog", "--locator", " , "})
+	if err == nil || !strings.Contains(err.Error(), "--repo requires") {
+		t.Fatalf("--repo with blank --locator must error naming the requirement, got: %v", err)
+	}
+	if after := activityCount(); after != before {
+		t.Fatalf("repo/blank-locator guard must not record an activity: %d -> %d", before, after)
+	}
+}
+
 func TestLogCommand(t *testing.T) {
 	setupCmdDB(t)
 	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Slurm Stats"}); err != nil {

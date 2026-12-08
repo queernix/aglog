@@ -264,7 +264,7 @@ func TestLinkRepositoryEdge(t *testing.T) {
 	}
 
 	if _, err := c.Post([]map[string]any{
-		{"@type": "Artifact", "@id": "Artifact/wl", "path": "wl.bin", "at": nowUTC()},
+		{"@type": "Artifact", "@id": "Artifact/wl", "locator": "wl.bin", "at": nowUTC()},
 	}, "wl", "artifact seed", false); err != nil {
 		t.Fatal(err)
 	}
@@ -361,5 +361,42 @@ func TestServeLinkParent(t *testing.T) {
 	code, body = httpBody(t, ts.URL+"/api/v1/doc?id="+ss[0].ID())
 	if code != 200 || !strings.Contains(body, "parent") || !strings.Contains(body, ss[1].ID()) {
 		t.Fatalf("serve doc after parent link: %d %s", code, body)
+	}
+}
+
+// TestLinkArtifactReferencesAndPartOf pins the migration-007 whitelist
+// additions: references is a Set (add-only, deduped), part_of is
+// single-valued (replace-on-change) and now covers Artifact→Artifact.
+func TestLinkArtifactReferencesAndPartOf(t *testing.T) {
+	c := seedLinkWhitelistDB(t)
+	if _, err := c.Post([]map[string]any{
+		{"@type": "Artifact", "@id": "Artifact/wl", "locator": "wl.bin", "at": nowUTC()},
+		{"@type": "Artifact", "@id": "Artifact/wl-2", "locator": "wl-2.bin", "at": nowUTC()},
+		{"@type": "Artifact", "@id": "Artifact/wl-3", "locator": "wl-3.bin", "at": nowUTC()},
+	}, "wl", "artifact link targets", false); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := ApplyLink(c, "Artifact/wl", "references", "Artifact/wl-2", "wl"); err != nil || res != "linked" {
+		t.Fatalf("references link: res=%q err=%v", res, err)
+	}
+	if res, err := ApplyLink(c, "Artifact/wl", "references", "Artifact/wl-2", "wl"); err != nil || res != "already_linked" {
+		t.Fatalf("references must be Set-deduped: res=%q err=%v", res, err)
+	}
+	if res, err := ApplyLink(c, "Artifact/wl", "part_of", "Artifact/wl-2", "wl"); err != nil || res != "linked" {
+		t.Fatalf("part_of link: res=%q err=%v", res, err)
+	}
+	if res, err := ApplyLink(c, "Artifact/wl", "part_of", "Artifact/wl-3", "wl"); err != nil || res != "linked" {
+		t.Fatalf("part_of replace: res=%q err=%v", res, err)
+	}
+	doc, found, err := c.GetOne("Artifact/wl")
+	if err != nil || !found {
+		t.Fatalf("artifact missing: found=%v err=%v", found, err)
+	}
+	refs := idList(doc, "references")
+	if len(refs) != 1 || refs[0] != "Artifact/wl-2" {
+		t.Fatalf("references Set must hold exactly one edge: %v", refs)
+	}
+	if str(doc, "part_of") != "Artifact/wl-3" {
+		t.Fatalf("single-valued part_of must replace the old target: %v", doc["part_of"])
 	}
 }

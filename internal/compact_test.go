@@ -77,7 +77,7 @@ func replayFixture(t *testing.T) *Client {
 	}
 	artID := ArtifactID("tools/compact/main.go")
 	post(map[string]any{
-		"@type": "Artifact", "@id": artID, "path": "tools/compact/main.go",
+		"@type": "Artifact", "@id": artID, "locator": "tools/compact/main.go",
 		"kind": "code", "at": nowUTC(), "commit": "a1b2c3d",
 		"repository": "Repository/compact-fixture-repo",
 	}, "aglog", "ensure artifact tools/compact/main.go")
@@ -453,5 +453,100 @@ func TestReplayCarriesNameEntries(t *testing.T) {
 	e, found, _ := tgt.GetOne("NameEntry/n1")
 	if !found || str(e, "name") != "Old Label" || str(e, "valid_to") != "2026-12-01T00:00:00Z" {
 		t.Fatalf("replayed NameEntry must be verbatim: %v", e)
+	}
+}
+
+// TestReplayCarriesMigration007References is the regression gate for the
+// new reference edges: Activity.references and Knowledge.references must
+// be walked by the plan, and Artifact.references/part_of must pull the
+// multi-hop object closure into the replay batches. The source and target
+// must end byte-equal (empty DumpDiff).
+func TestReplayCarriesMigration007References(t *testing.T) {
+	src := testClient(t)
+	if err := src.CreateDB("aglog replay migration 007", "throwaway"); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.ApplySchema(SchemaDocs()); err != nil {
+		t.Fatal(err)
+	}
+	post := func(doc map[string]any, message string) string {
+		t.Helper()
+		ids, err := src.Post([]map[string]any{doc}, "hermes", message, false)
+		if err != nil {
+			t.Fatalf("fixture post (%s): %v", message, err)
+		}
+		return ids[0]
+	}
+
+	post(map[string]any{"@type": "Actor", "@id": "Actor/hermes",
+		"name": "hermes", "actor_type": "agent"}, "ensure actor")
+	post(map[string]any{"@type": "Project", "@id": "Project/refs",
+		"name": "Refs", "started_at": nowUTC()}, "ensure project")
+	sessionID := post(map[string]any{
+		"@type": "Session", "actor": "Actor/hermes", "project": "Project/refs",
+		"started_at": nowUTC(), "summary": "migration-007 replay",
+	}, "session start: Refs")
+
+	// Object chain: A --references--> B --part_of--> C. K is reachable
+	// ONLY through Knowledge.references (K --references--> A).
+	aID := ArtifactID("arn:aws:ec2:us-east-1:123:instance/i-a")
+	bID := ArtifactID("arn:aws:ec2:us-east-1:123:instance/i-b")
+	cID := ArtifactID("arn:aws:iam::123:role/app")
+	kID := ArtifactID("arn:aws:ec2:us-east-1:123:image/ami-k")
+	post(map[string]any{"@type": "Artifact", "@id": cID,
+		"locator": "arn:aws:iam::123:role/app", "kind": "aws:iam:role", "at": nowUTC()},
+		"ensure artifact C")
+	post(map[string]any{"@type": "Artifact", "@id": bID,
+		"locator": "arn:aws:ec2:us-east-1:123:instance/i-b", "kind": "aws:ec2:instance",
+		"part_of": cID, "at": nowUTC()}, "ensure artifact B")
+	post(map[string]any{"@type": "Artifact", "@id": aID,
+		"locator": "arn:aws:ec2:us-east-1:123:instance/i-a", "kind": "aws:ec2:instance",
+		"references": []string{bID}, "at": nowUTC()}, "ensure artifact A")
+	post(map[string]any{"@type": "Artifact", "@id": kID,
+		"locator": "arn:aws:ec2:us-east-1:123:image/ami-k", "kind": "aws:ec2:image",
+		"references": []string{aID}, "at": nowUTC()}, "ensure artifact K")
+
+	activityID := post(map[string]any{
+		"@type": "Activity", "kind": "implement", "summary": "references an external object",
+		"at": nowUTC(), "session": sessionID,
+		"mentions": []string{}, "produced": []string{}, "actors": []string{"Actor/hermes"},
+		"references": []string{aID},
+	}, "implement: references an external object")
+	knowledgeID := post(map[string]any{
+		"@type": "Knowledge", "statement": "the AMI is part of the object closure",
+		"at": nowUTC(), "about": []string{}, "discovered_in": activityID,
+		"references": []string{kID},
+	}, "know: the AMI is part of the object closure")
+
+	plan, err := PlanReplay(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Unhandled) != 0 {
+		t.Fatalf("migration-007 reference documents must be reachable, unhandled: %v", plan.Unhandled)
+	}
+	if len(plan.Deferred) != 0 {
+		t.Fatalf("artifact references are not event-to-event edges, deferred: %v", plan.Deferred)
+	}
+
+	tgt := testClient(t)
+	stats, err := Replay(src, tgt, plan, io.Discard)
+	if err != nil {
+		t.Fatalf("replay: %v", err)
+	}
+	if len(stats.Verification) != 0 {
+		t.Fatalf("instance dumps differ:\n%s", strings.Join(stats.Verification, "\n"))
+	}
+	diffs, err := DumpDiff(src, tgt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(diffs) != 0 {
+		t.Fatalf("independent dump diff: %v", diffs)
+	}
+	for _, id := range []string{aID, bID, cID, kID, activityID, knowledgeID} {
+		if _, found, err := tgt.GetOne(id); err != nil || !found {
+			t.Fatalf("replayed document %s missing (found=%v err=%v)", id, found, err)
+		}
 	}
 }

@@ -81,7 +81,7 @@ func TestRepositoryDriftInterleave(t *testing.T) {
 func TestArtifactPinAttachInterleave(t *testing.T) {
 	c := newDriftDB(t)
 	const artID = "Artifact/interleave"
-	seedDoc(t, c, map[string]any{"@type": "Artifact", "@id": artID, "path": "interleave.go", "at": nowUTC()})
+	seedDoc(t, c, map[string]any{"@type": "Artifact", "@id": artID, "locator": "interleave.go", "at": nowUTC()})
 	seedDoc(t, c, map[string]any{"@type": "Repository", "@id": "Repository/interleave", "name": "interleave"})
 
 	docB, found, err := c.GetOne(artID)
@@ -149,7 +149,7 @@ func TestRepositoryDriftConflictRetry(t *testing.T) {
 func TestArtifactPinConflictRetry(t *testing.T) {
 	c := newDriftDB(t)
 	const artID = "Artifact/pin-conflict"
-	seedDoc(t, c, map[string]any{"@type": "Artifact", "@id": artID, "path": "pin.go", "at": nowUTC(),
+	seedDoc(t, c, map[string]any{"@type": "Artifact", "@id": artID, "locator": "pin.go", "at": nowUTC(),
 		"commit": "old0000"})
 
 	docB, found, err := c.GetOne(artID)
@@ -187,7 +187,7 @@ func TestConcurrentPinAttachDriftStorm(t *testing.T) {
 	const n = 8
 	c := newDriftDB(t)
 	const artID = "Artifact/storm"
-	seedDoc(t, c, map[string]any{"@type": "Artifact", "@id": artID, "path": "storm.go", "at": nowUTC()})
+	seedDoc(t, c, map[string]any{"@type": "Artifact", "@id": artID, "locator": "storm.go", "at": nowUTC()})
 
 	start := make(chan struct{})
 	errs := make([]error, n)
@@ -279,7 +279,7 @@ func TestConditionalConflictSentinel(t *testing.T) {
 	}
 
 	// a schema-check failure (dangling object reference) is a plain error
-	seedDoc(t, c, map[string]any{"@type": "Artifact", "@id": "Artifact/sentinel", "path": "s.go", "at": nowUTC()})
+	seedDoc(t, c, map[string]any{"@type": "Artifact", "@id": "Artifact/sentinel", "locator": "s.go", "at": nowUTC()})
 	err = applyFieldUpdate(c, "Artifact/sentinel", fieldUpdate{pred: "repository", new: "Repository/nope"},
 		"tester", "sentinel attach")
 	if err == nil || errors.Is(err, ErrConcurrentUpdate) {
