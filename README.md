@@ -1,3 +1,6 @@
+# DISCLAIMER
+This is very much a work in progress and all of the code has been written by agents so far.  As such, this repository and its code come with no warranty or guarantees of any kind.  This is very experimental.
+
 # aglog
 
 An agent activity knowledge graph on TerminusDB: a Go CLI (`aglog`), a JSON
@@ -83,9 +86,4 @@ databases, so reclaiming accumulated history needs the periodic
 
 ## Attribution
 
-Commits are authored as `Jamie Schnaitter <68453687+queernix@users.noreply.github.com>`;
-agent-executed work carries a `Co-authored-by: Hermes Agent` trailer. The
-activity graph itself records agent/model provenance per session and milestone.
-The very first commits of this repository (before the project's identity was
-settled) carry a placeholder identity; history is never rewritten here —
-`--commit` pins in the graph reference these hashes.
+Commits to this repository should be authored by the human pushing them, with any agents as co-author on the commit.
