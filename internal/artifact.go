@@ -61,8 +61,9 @@ func CmdArtifactAdd(args []string) error {
 }
 
 // artifactAdd is CmdArtifactAdd's testable core: parse/validate the
-// properties payload, then upsert. It writes exactly one Artifact document
-// (no Activity, no project/session edge).
+// properties payload, then hand the envelope to the shared upsert core.
+// It writes exactly one Artifact document (no Activity, no
+// project/session edge).
 func artifactAdd(c *Client, locator, kind, label, propertiesSpec, author string) (string, error) {
 	var props any
 	hasProps := propertiesSpec != ""
@@ -73,7 +74,30 @@ func artifactAdd(c *Client, locator, kind, label, propertiesSpec, author string)
 		}
 		props = v
 	}
-	return upsertArtifact(c, locator, kind, label, props, hasProps, author)
+	return artifactUpsert(c, artifactUpsertInput{
+		Locator: locator, Kind: kind, Label: label,
+		Properties: props, HasProperties: hasProps,
+	}, author)
+}
+
+// artifactUpsertInput is the transport-neutral artifact envelope: the CLI
+// fills it from flags (properties parsed from a JSON file/stdin) and the
+// MCP tool fills it from its JSON input. Locator identity and the
+// kind/label/properties payload are the whole write — there is no
+// project/session field by design (visibility is link-derived).
+type artifactUpsertInput struct {
+	Locator       string
+	Kind          string
+	Label         string
+	Properties    any
+	HasProperties bool
+}
+
+// artifactUpsert is the shared upsert core used by both `aglog artifact
+// add` and the aglog_artifact MCP tool: one Artifact document by locator,
+// no synthetic Activity and no project/session edge.
+func artifactUpsert(c *Client, in artifactUpsertInput, author string) (string, error) {
+	return upsertArtifact(c, in.Locator, in.Kind, in.Label, in.Properties, in.HasProperties, author)
 }
 
 // readPropertiesJSON reads a properties payload from a file or stdin (`-`)

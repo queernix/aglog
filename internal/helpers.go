@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -13,6 +14,24 @@ func nowUTC() string { return time.Now().UTC().Format(time.RFC3339) }
 // Wire-layer parsing utilities (Engineering standards → Encapsulation):
 // str/idOf/typeOf/idList read raw TerminusDB documents and are called ONLY by
 // model.go's parse functions, client.go, ApplyLink, and the /doc passthrough.
+
+// jsonInt reads an integer from a decoded JSON document. Client reads use
+// json.Number (UseNumber) so sys:JSON integers are never rounded; this
+// accepts the float64 shape too for callers/tests that build documents by
+// hand.
+func jsonInt(m map[string]any, key string) (int, bool) {
+	switch v := m[key].(type) {
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return int(n), true
+	case float64:
+		return int(v), true
+	}
+	return 0, false
+}
 
 // str returns m[key] as a string ("" when absent/not a string).
 func str(m map[string]any, key string) string {
@@ -289,7 +308,7 @@ func EnsureAglogQuery(c *Client, name string, version int, ast string) error {
 		return err
 	}
 	if found {
-		if v, ok := doc["version"].(float64); ok && int(v) == version && str(doc, "ast") == ast {
+		if v, ok := jsonInt(doc, "version"); ok && v == version && str(doc, "ast") == ast {
 			return nil // already pinned — idempotent
 		}
 	}
@@ -304,7 +323,7 @@ func EnsureAglogQuery(c *Client, name string, version int, ast string) error {
 		if !won {
 			return err
 		}
-		if v, ok := doc["version"].(float64); ok && int(v) == version && str(doc, "ast") == ast {
+		if v, ok := jsonInt(doc, "version"); ok && v == version && str(doc, "ast") == ast {
 			return nil // the winner pinned the identical document — idempotent
 		}
 		return c.Replace(body, "aglog", "ensure aglog query "+name)

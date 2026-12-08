@@ -1141,3 +1141,46 @@ func TestFetchGraphArtifactClosureScopingLive(t *testing.T) {
 		}
 	}
 }
+
+// TestBuildGraphArtifactLabelFallbackAndKind pins the migration-007 graph
+// presentation: Artifact.label wins over locator for the node label (both
+// truncated), and `kind` is projected only when the artifact carries one
+// (omitempty keeps kind-less node shapes byte-identical).
+func TestBuildGraphArtifactLabelFallbackAndKind(t *testing.T) {
+	longLabel := strings.Repeat("x", 60)
+	artifacts := []Artifact{
+		parseArtifact(map[string]any{"@id": "Artifact/labeled",
+			"locator": "arn:aws:ec2:us-east-1:123:instance/i-1",
+			"label":   "web-2", "kind": "aws:ec2:instance"}),
+		parseArtifact(map[string]any{"@id": "Artifact/fallback",
+			"locator": "s3://bucket/x", "kind": "aws:s3:bucket"}),
+		parseArtifact(map[string]any{"@id": "Artifact/plain", "locator": "plain.txt"}),
+		parseArtifact(map[string]any{"@id": "Artifact/long",
+			"locator": "loc", "label": longLabel}),
+	}
+	g := BuildGraph(nil, nil, nil, nil, nil, nil, artifacts, nil, nil)
+	nodes := map[string]Node{}
+	for _, n := range g.Nodes {
+		nodes[n.ID] = n
+	}
+	if n := nodes["Artifact/labeled"]; n.Label != "web-2" || n.Kind != "aws:ec2:instance" {
+		t.Fatalf("labeled artifact node = %+v, want label=web-2 kind=aws:ec2:instance", n)
+	}
+	if n := nodes["Artifact/fallback"]; n.Label != "s3://bucket/x" || n.Kind != "aws:s3:bucket" {
+		t.Fatalf("label-less artifact must fall back to locator: %+v", n)
+	}
+	if n := nodes["Artifact/plain"]; n.Label != "plain.txt" || n.Kind != "" {
+		t.Fatalf("plain artifact node = %+v, want locator label and no kind", n)
+	}
+	// omitempty: the kind-less node's JSON must not carry the field.
+	raw, err := json.Marshal(nodes["Artifact/plain"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"kind"`) {
+		t.Fatalf("kind-less artifact must omit kind from the wire shape: %s", raw)
+	}
+	if n := nodes["Artifact/long"]; n.Label != truncate(longLabel, 44) {
+		t.Fatalf("label must stay truncated to 44 runes: %q", n.Label)
+	}
+}

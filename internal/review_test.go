@@ -401,7 +401,7 @@ func TestEnsureAglogQuery(t *testing.T) {
 	if str(doc, "name") != ReviewQueryName || str(doc, "ast") != ast {
 		t.Fatalf("pinned doc: %+v", doc)
 	}
-	if v, ok := doc["version"].(float64); !ok || int(v) != ReviewQueryVersion {
+	if v, ok := jsonInt(doc, "version"); !ok || v != ReviewQueryVersion {
 		t.Fatalf("pinned version: %+v", doc["version"])
 	}
 	// idempotent: re-ensure keeps the same content
@@ -417,7 +417,7 @@ func TestEnsureAglogQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc3, _, _ := c.GetOne("AglogQuery/" + ReviewQueryName)
-	if v, _ := doc3["version"].(float64); int(v) != ReviewQueryVersion+1 {
+	if v, _ := jsonInt(doc3, "version"); v != ReviewQueryVersion+1 {
 		t.Fatalf("version bump not stored: %+v", doc3)
 	}
 	// and the repo version restores itself
@@ -506,7 +506,7 @@ func TestAglogQueryV2UpgradeLive(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("query doc missing: %v %v", found, err)
 	}
-	if v, _ := doc["version"].(float64); int(v) != 2 {
+	if v, _ := jsonInt(doc, "version"); v != 2 {
 		t.Fatalf("stored version must upgrade 1→2, got %v", doc["version"])
 	}
 	if str(doc, "ast") != ReviewQueryJSON() {

@@ -52,6 +52,22 @@ type Migration struct {
 	Description string
 	DryRun      func(c *Client) (MigrationDryRun, error)
 	Apply       func(c *Client) error
+	// ApplyWithOptions, when non-nil, is the CLI's per-invocation entry
+	// point for migrations that expose operator flags. It receives the
+	// same client plus the parsed options; Apply remains the default
+	// (flag-free) behavior used by the registry and tests.
+	ApplyWithOptions func(c *Client, opts MigrationApplyOptions) error
+}
+
+// MigrationApplyOptions carries operator flags that are only meaningful
+// for one migration. Zero value = the safe default.
+type MigrationApplyOptions struct {
+	// AcceptMigratedState (migration 007) records an already-007 schema
+	// that has no MigrationRecord/007. It exists for the crash-resume
+	// case where the pre-migration locator snapshot is unavailable; it
+	// runs only the checks that ARE possible (canonical schema, no legacy
+	// path, locator presence) and must never be the default.
+	AcceptMigratedState bool
 }
 
 // migrationOps001 is migration 001's native operation list (the exact shape
@@ -770,34 +786,77 @@ func schemaClass(schema []map[string]any, id string) map[string]any {
 	return nil
 }
 
+// migration007ExpectedShapes is the canonical property shape (type +
+// cardinality) migration 007 requires, keyed by class and property. The
+// locator is a required xsd:string; label/properties/part_of are Optional;
+// references is a Set. Comparisons use canonical JSON so key order and
+// []string/[]any rendering never matter.
+func migration007ExpectedShapes() map[string]map[string]any {
+	out := map[string]map[string]any{
+		"Artifact": {"locator": "xsd:string"},
+	}
+	for _, op := range migrationOps007 {
+		if op["@type"] != "CreateClassProperty" {
+			continue
+		}
+		class, _ := op["class"].(string)
+		prop, _ := op["property"].(string)
+		if out[class] == nil {
+			out[class] = map[string]any{}
+		}
+		out[class][prop] = op["type"]
+	}
+	return out
+}
+
+// schemaValueEqual compares two schema property shapes by canonical JSON.
+func schemaValueEqual(a, b any) bool {
+	ja, err := json.Marshal(a)
+	if err != nil {
+		return false
+	}
+	jb, err := json.Marshal(b)
+	if err != nil {
+		return false
+	}
+	return string(ja) == string(jb)
+}
+
 // schemaHas007 reports whether the schema already carries migration 007's
-// complete shape: Artifact.locator (and no legacy path) + all four new
-// Artifact properties, and Activity/Knowledge.references.
+// complete shape: Artifact.locator (and no legacy path) with the exact
+// required/optional/Set cardinalities, plus Activity/Knowledge.references.
+// Mere property PRESENCE is not enough — a wrong-shape locator/properties
+// schema must not report migrated.
 func schemaHas007(schema []map[string]any) bool {
 	artifact := schemaClass(schema, "Artifact")
-	activity := schemaClass(schema, "Activity")
-	knowledge := schemaClass(schema, "Knowledge")
-	if artifact == nil || activity == nil || knowledge == nil {
+	if artifact == nil {
 		return false
 	}
 	if _, path := artifact["path"]; path {
 		return false
 	}
-	for _, p := range []string{"locator", "label", "properties", "references", "part_of"} {
-		if _, ok := artifact[p]; !ok {
+	for class, props := range migration007ExpectedShapes() {
+		doc := schemaClass(schema, class)
+		if doc == nil {
 			return false
 		}
+		for prop, want := range props {
+			got, ok := doc[prop]
+			if !ok || !schemaValueEqual(got, want) {
+				return false
+			}
+		}
 	}
-	_, aRefs := activity["references"]
-	_, kRefs := knowledge["references"]
-	return aRefs && kRefs
+	return true
 }
 
 // migration007OpsFor filters the canonical op list against the target
 // schema. The MoveClassProperty is emitted only while the legacy `path`
 // exists (and locator does not); CreateClassProperty only for an absent
-// property. Unexpected shapes (no path and no locator, or both) are a hard
-// error rather than a guessed repair.
+// property. Existing properties are compared by CANONICAL SHAPE (type +
+// cardinality), not mere presence: a wrong-shape locator/properties schema
+// is a hard error, never a zero-op success. Unexpected path/locator states
+// (neither, both) are also hard errors rather than a guessed repair.
 func migration007OpsFor(schema []map[string]any) ([]map[string]any, error) {
 	artifact := schemaClass(schema, "Artifact")
 	activity := schemaClass(schema, "Activity")
@@ -813,6 +872,14 @@ func migration007OpsFor(schema []map[string]any) ([]map[string]any, error) {
 	case !hasPath && !hasLocator:
 		return nil, errors.New("migration 007: Artifact carries neither path nor locator — cannot rename")
 	}
+	if hasPath && !schemaValueEqual(artifact["path"], "xsd:string") {
+		return nil, fmt.Errorf("migration 007: Artifact.path has unexpected shape %s (want required xsd:string) — refusing to guess a repair",
+			canonicalDoc(map[string]any{"shape": artifact["path"]}))
+	}
+	if hasLocator && !schemaValueEqual(artifact["locator"], "xsd:string") {
+		return nil, fmt.Errorf("migration 007: Artifact.locator has unexpected shape %s (want required xsd:string) — refusing to guess a repair",
+			canonicalDoc(map[string]any{"shape": artifact["locator"]}))
+	}
 	ops := make([]map[string]any, 0, len(migrationOps007))
 	for _, op := range migrationOps007 {
 		switch op["@type"] {
@@ -826,13 +893,169 @@ func migration007OpsFor(schema []map[string]any) ([]map[string]any, error) {
 			if class == nil {
 				return nil, fmt.Errorf("migration 007: class %s is absent", op["class"])
 			}
-			if _, exists := class[prop]; !exists {
+			got, exists := class[prop]
+			if !exists {
 				ops = append(ops, op)
+				continue
+			}
+			if !schemaValueEqual(got, op["type"]) {
+				return nil, fmt.Errorf("migration 007: %s.%s has unexpected shape %s (want %s) — refusing to guess a repair",
+					op["class"], prop,
+					canonicalDoc(map[string]any{"shape": got}),
+					canonicalDoc(map[string]any{"shape": op["type"]}))
 			}
 		}
 	}
 	return ops, nil
 }
+
+// snapshotArtifactLocators records every Artifact's current address before
+// migration 007: the locator when present, else the legacy path (the value
+// MoveClassProperty must preserve). Keyed by @id. Empty strings are
+// INCLUDED: an empty path/locator is still a value the migration must
+// preserve, and skipping it would make the post-apply verification blind
+// to exactly the artifact that lost its address.
+func snapshotArtifactLocators(c *Client) (map[string]string, error) {
+	docs, err := c.List("Artifact")
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(docs))
+	for _, d := range docs {
+		id := idOf(d)
+		if id == "" {
+			continue
+		}
+		if loc, ok := d["locator"]; ok {
+			s, _ := loc.(string)
+			out[id] = s
+		} else if p, ok := d["path"]; ok {
+			s, _ := p.(string)
+			out[id] = s
+		}
+	}
+	return out, nil
+}
+
+// verifyMigration007Applied is the honest-record gate: re-read the STORED
+// schema and instance artifacts after ApplyMigration, before the
+// MigrationRecord is written. It verifies (a) the canonical 007 shape is
+// actually stored — locator present with the required shape, no path, all
+// new properties with the right cardinality — (b) every Artifact still
+// carries a locator property, and (c) every pre-migration locator/path
+// value survived on its Artifact. A failure leaves no record.
+//
+// wantLocators is nil for the operator-acknowledged already-migrated
+// state (--accept-migrated-state): there is no pre-migration snapshot, so
+// (c) is impossible and is skipped; (a) and (b) are still enforced.
+func verifyMigration007Applied(c *Client, wantLocators map[string]string) error {
+	schema, err := c.ListSchema()
+	if err != nil {
+		return err
+	}
+	if !schemaHas007(schema) {
+		return fmt.Errorf("migration 007 verification failed: stored schema is not at the 007 shape (locator/new properties missing or wrong-shape, or path remains):\n%s",
+			canonicalDocs(schema))
+	}
+	docs, err := c.List("Artifact")
+	if err != nil {
+		return err
+	}
+	gotLocators := make(map[string]string, len(docs))
+	for _, d := range docs {
+		id := idOf(d)
+		if _, legacy := d["path"]; legacy {
+			return fmt.Errorf("migration 007 verification failed: Artifact %s still carries the legacy path", id)
+		}
+		rawLoc, hasLocator := d["locator"]
+		if !hasLocator {
+			return fmt.Errorf("migration 007 verification failed: Artifact %s has no locator", id)
+		}
+		loc, ok := rawLoc.(string)
+		if !ok {
+			return fmt.Errorf("migration 007 verification failed: Artifact %s locator is %T, not a string", id, rawLoc)
+		}
+		gotLocators[id] = loc
+	}
+	for id, want := range wantLocators {
+		got, found := gotLocators[id]
+		if !found {
+			return fmt.Errorf("migration 007 verification failed: Artifact %s disappeared during migration", id)
+		}
+		if got != want {
+			return fmt.Errorf("migration 007 verification failed: Artifact %s locator = %q, want preserved value %q", id, got, want)
+		}
+	}
+	return nil
+}
+
+// applyMigration007 is migration 007's apply body with the post-apply
+// verification step injected, so a verification failure can be tested
+// without corrupting a real engine migration. The MigrationRecord is
+// written only after verification passes.
+//
+// acceptMigratedState is the explicit operator acknowledgement for the
+// ALREADY-007 / NO-RECORD resume path. That path has no pre-migration
+// locator snapshot, so locator preservation cannot be proven; by default
+// it refuses to record. With the flag it records after the checks that
+// are possible: canonical schema, no legacy path, locator presence.
+func applyMigration007(c *Client, verify func(*Client, map[string]string) error, acceptMigratedState ...bool) error {
+	accept := len(acceptMigratedState) > 0 && acceptMigratedState[0]
+	schema, err := c.ListSchema()
+	if err != nil {
+		return err
+	}
+	if !schemaHas007(schema) {
+		ops, err := migration007OpsFor(schema)
+		if err != nil {
+			return err
+		}
+		if len(ops) > 0 {
+			before, err := snapshotArtifactLocators(c)
+			if err != nil {
+				return err
+			}
+			if err := c.ApplyMigration(ops, "aglog",
+				"migration 007 flexible-artifact (Artifact.locator + label/properties/references/part_of; Activity/Knowledge.references)"); err != nil {
+				return err
+			}
+			// Honest-record gate: verify the STORED schema and locator
+			// preservation BEFORE the MigrationRecord exists. A failure
+			// here must leave no record.
+			if verify != nil {
+				if err := verify(c, before); err != nil {
+					return err
+				}
+			}
+		}
+	} else {
+		// Already-007 schema. A re-apply after full success is a no-op
+		// (the record exists). But the crash-resume case — native
+		// migration landed, record absent — cannot prove the pre-migration
+		// locators: snapshotting NOW would compare the current state to
+		// itself and rubber-stamp any loss. Refuse unless the operator
+		// explicitly accepts the checks that are still possible.
+		if _, found, err := c.GetOne("MigrationRecord/007"); err != nil {
+			return err
+		} else if found {
+			return nil
+		}
+		if !accept {
+			return errMigration007StateUnproven
+		}
+		if verify != nil {
+			if err := verify(c, nil); err != nil {
+				return fmt.Errorf("migration 007 --accept-migrated-state checks failed: %w", err)
+			}
+		}
+	}
+	return writeMigrationRecord(c, "007", migration007Description)
+}
+
+// errMigration007StateUnproven is the default already-007/no-record
+// refusal: without a pre-migration snapshot, locator preservation is
+// unknowable, so auto-recording would be dishonest.
+var errMigration007StateUnproven = errors.New("migration 007: the schema is already at 007 but MigrationRecord/007 is absent; the pre-migration locator snapshot is unavailable, so locator preservation cannot be proven (a previous run may have applied the native migration and stopped before recording). Refusing to auto-record. Inspect the Artifacts, then re-run `aglog migrate 007 --accept-migrated-state` to record after the checks that are possible (canonical schema, no legacy path, locator presence)")
 
 var migration007 = Migration{
 	ID:          "007",
@@ -855,23 +1078,10 @@ var migration007 = Migration{
 		return c.MigrationDryRun(ops)
 	},
 	Apply: func(c *Client) error {
-		schema, err := c.ListSchema()
-		if err != nil {
-			return err
-		}
-		if !schemaHas007(schema) {
-			ops, err := migration007OpsFor(schema)
-			if err != nil {
-				return err
-			}
-			if len(ops) > 0 {
-				if err := c.ApplyMigration(ops, "aglog",
-					"migration 007 flexible-artifact (Artifact.locator + label/properties/references/part_of; Activity/Knowledge.references)"); err != nil {
-					return err
-				}
-			}
-		}
-		return writeMigrationRecord(c, "007", migration007Description)
+		return applyMigration007(c, verifyMigration007Applied)
+	},
+	ApplyWithOptions: func(c *Client, opts MigrationApplyOptions) error {
+		return applyMigration007(c, verifyMigration007Applied, opts.AcceptMigratedState)
 	},
 }
 
@@ -1106,7 +1316,7 @@ func EnsureActor(c *Client, name, actorType string) (string, error) {
 // CmdMigrate dispatches `aglog migrate list|<id>`.
 func CmdMigrate(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: aglog migrate list | aglog migrate <id> [--dry-run]")
+		return errors.New("usage: aglog migrate list | aglog migrate <id> [--dry-run] [--accept-migrated-state]")
 	}
 	c := NewClient(LoadConfig())
 	switch args[0] {
@@ -1120,13 +1330,18 @@ func CmdMigrate(args []string) error {
 		// positional, so the flags are parsed from the remainder).
 		fs := flag.NewFlagSet("migrate "+args[0], flag.ExitOnError)
 		dryRun := fs.Bool("dry-run", false, "print the engine's operation counts + post-migration schema; write nothing")
+		acceptMigratedState := fs.Bool("accept-migrated-state", false,
+			"migration 007 only: record an already-007 schema with no MigrationRecord after canonical-schema/no-path/locator-presence checks (the pre-migration locator proof is unavailable)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		if fs.NArg() != 0 {
-			return fmt.Errorf("usage: aglog migrate %s [--dry-run]", args[0])
+			return fmt.Errorf("usage: aglog migrate %s [--dry-run] [--accept-migrated-state]", args[0])
 		}
-		return migrateApply(c, args[0], *dryRun)
+		if *acceptMigratedState && args[0] != "007" {
+			return errors.New("--accept-migrated-state is only valid for migration 007")
+		}
+		return migrateApply(c, args[0], *dryRun, MigrationApplyOptions{AcceptMigratedState: *acceptMigratedState})
 	}
 }
 
@@ -1146,8 +1361,9 @@ func migrateList(c *Client) error {
 	return nil
 }
 
-// migrateApply runs (or previews) one migration.
-func migrateApply(c *Client, id string, dryRun bool) error {
+// migrateApply runs (or previews) one migration. opts carries
+// per-invocation operator flags (only migration 007 uses them today).
+func migrateApply(c *Client, id string, dryRun bool, opts ...MigrationApplyOptions) error {
 	m, ok := migrationByID(id)
 	if !ok {
 		var known []string
@@ -1190,7 +1406,15 @@ func migrateApply(c *Client, id string, dryRun bool) error {
 			return fmt.Errorf("apply migration %s first: %s", prev.ID, prev.Description)
 		}
 	}
-	if err := m.Apply(c); err != nil {
+	var applyOpts MigrationApplyOptions
+	if len(opts) > 0 {
+		applyOpts = opts[0]
+	}
+	if m.ApplyWithOptions != nil {
+		if err := m.ApplyWithOptions(c, applyOpts); err != nil {
+			return err
+		}
+	} else if err := m.Apply(c); err != nil {
 		return err
 	}
 	fmt.Printf("applied %s (%s)\n", m.ID, m.Description)

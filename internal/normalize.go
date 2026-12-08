@@ -136,7 +136,15 @@ func IdentityEntryID(actorID, handle, context string) string {
 // instance A must not converge with an otherwise-identical one about
 // instance B.
 func SeedActivityID(kind, summary string, produced, mentions, references []string) string {
-	return hashID("Activity", kind, summary, joinSorted(produced), joinSorted(mentions), joinSorted(references))
+	parts := []string{kind, summary, joinSorted(produced), joinSorted(mentions)}
+	// Pre-007 compatibility: the reference component is appended only when
+	// non-empty. An activity without external-object references must keep
+	// the exact id the pre-007 algorithm (kind, summary, produced, mentions)
+	// produced; appending an empty component would change every seeded id.
+	if len(references) > 0 {
+		parts = append(parts, joinSorted(references))
+	}
+	return hashID("Activity", parts...)
 }
 
 // SeedKnowledgeID derives the deterministic id of a seeded Knowledge from

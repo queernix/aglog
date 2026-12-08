@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -67,7 +68,7 @@ func TestArtifactAddUpsertAliasAndProperties(t *testing.T) {
 	if !ok {
 		t.Fatalf("properties did not round-trip as JSON: %T %v", doc["properties"], doc["properties"])
 	}
-	if props["@context"] != "x" || props["normal"] != float64(1) {
+	if props["@context"] != "x" || props["normal"] != json.Number("1") {
 		t.Fatalf("properties lost @-key or number fidelity: %v", props)
 	}
 	if nested, ok := props["nested"].(map[string]any); !ok || len(nested["a"].([]any)) != 2 {
@@ -108,6 +109,69 @@ func TestArtifactAddUpsertAliasAndProperties(t *testing.T) {
 	}
 }
 
+func TestArtifactAddLargeIntegerFidelity(t *testing.T) {
+	c := testClient(t)
+	if err := c.CreateDB("aglog artifact big ints", "arbitrary-precision sys:JSON"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ApplySchema(SchemaDocs()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGLOG_DB", c.cfg.DB)
+
+	propsPath := filepath.Join(t.TempDir(), "big-props.json")
+	if err := os.WriteFile(propsPath, []byte(
+		`{"big":9007199254740993,"nested":{"bigger":9007199254740995},"arr":[9007199254740997]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	locator := "arn:aws:ec2:us-east-1:123456789012:instance/i-big"
+
+	// artifact add must store the exact integer lexemes.
+	out, err := captureStdoutErr(t, func() error {
+		return CmdArtifactAdd([]string{"--kind", "aws:ec2:instance", "--locator", locator,
+			"--label", "big-1", "--properties", propsPath})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strings.TrimSpace(out)
+	assertBigProps := func(label string, doc map[string]any) {
+		t.Helper()
+		props, ok := doc["properties"].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: properties = %T %v", label, doc["properties"], doc["properties"])
+		}
+		if props["big"] != json.Number("9007199254740993") {
+			t.Fatalf("%s: big = %#v (%T), want exact 9007199254740993", label, props["big"], props["big"])
+		}
+		nested := props["nested"].(map[string]any)
+		if nested["bigger"] != json.Number("9007199254740995") {
+			t.Fatalf("%s: nested big = %#v (%T)", label, nested["bigger"], nested["bigger"])
+		}
+		if props["arr"].([]any)[0] != json.Number("9007199254740997") {
+			t.Fatalf("%s: array big = %#v", label, props["arr"])
+		}
+	}
+	doc, found, err := c.GetOne(id)
+	if err != nil || !found {
+		t.Fatalf("artifact missing: found=%v err=%v", found, err)
+	}
+	assertBigProps("after add", doc)
+
+	// A label-only upsert reads the stored document and writes it back;
+	// the properties must survive with every digit intact.
+	if _, err := captureStdoutErr(t, func() error {
+		return CmdArtifactAdd([]string{"--kind", "aws:ec2:instance", "--locator", locator, "--label", "big-2"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	doc, _, _ = c.GetOne(id)
+	if str(doc, "label") != "big-2" {
+		t.Fatalf("label-only upsert did not update label: %v", doc)
+	}
+	assertBigProps("after label-only upsert", doc)
+}
+
 func TestArtifactAddPropertiesStdinAndInvalid(t *testing.T) {
 	c := testClient(t)
 	if err := c.CreateDB("aglog artifact properties", "stdin + invalid"); err != nil {
@@ -140,7 +204,7 @@ func TestArtifactAddPropertiesStdinAndInvalid(t *testing.T) {
 		t.Fatalf("stdin artifact missing: found=%v err=%v", found, err)
 	}
 	props, ok := doc["properties"].(map[string]any)
-	if !ok || props["@context"] != "stdin" || props["n"] != float64(7) {
+	if !ok || props["@context"] != "stdin" || props["n"] != json.Number("7") {
 		t.Fatalf("stdin properties did not round-trip: %v", doc["properties"])
 	}
 
@@ -204,7 +268,7 @@ func TestArtifactPropertiesWoqlDotRoundTrip(t *testing.T) {
 	if len(bindings) != 1 {
 		t.Fatalf("dot query must return one binding row, got %d: %v", len(bindings), bindings)
 	}
-	if bindings[0]["N"] != float64(1) {
+	if bindings[0]["N"] != json.Number("1") {
 		t.Fatalf("dot normal = %v, want 1", bindings[0]["N"])
 	}
 	if bindings[0]["C"] != "x" {

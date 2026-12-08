@@ -71,19 +71,28 @@ func CmdLog(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Normalize BEFORE the reconciled guards (the mcpLogTool rule): the raw
+	// flag strings are not a valid proxy for "will write an artifact" when
+	// entries may be blank — `--artifacts ' , '` would satisfy a raw-string
+	// guard while the write loop below drops every entry, and
+	// `--locator ' , '` would trip the commit-exclusivity guard despite
+	// producing an empty locator list. Both guards and both write loops
+	// consume these same normalized slices.
+	artifactPaths := splitCSV(*artifacts)
+	locatorValues := splitCSV(locatorCSV)
 	// PINNED DECISION (Task 18e, RECONCILED in 18f/007): --repo requires
 	// --artifacts, --locator or --commit — the repository edge attaches to
 	// the entry's artifacts; with none there would be nothing to attach and
 	// user intent would be dropped. Checked before any write so no partial
 	// state is recorded.
-	if *repo != "" && *artifacts == "" && locatorCSV == "" && *commit == "" {
+	if *repo != "" && len(artifactPaths) == 0 && len(locatorValues) == 0 && *commit == "" {
 		return errors.New("--repo requires --artifacts, --locator or --commit (the repository edge attaches to the entry's artifacts)")
 	}
 	// PINNED DECISION (Task 18f): --commit together with --artifacts or
 	// --locator is a usage error — --commit pins exactly ONE commit
 	// artifact; file paths/locators belong to --artifacts/--locator.
 	// Checked before any write so no partial state is recorded.
-	if *commit != "" && (*artifacts != "" || locatorCSV != "") {
+	if *commit != "" && (len(artifactPaths) > 0 || len(locatorValues) > 0) {
 		return errors.New("--commit cannot be combined with --artifacts/--locator (log file paths with --artifacts, a repo state with --commit)")
 	}
 
@@ -163,7 +172,7 @@ func CmdLog(args []string) error {
 		}
 		artifactIDs = append(artifactIDs, id)
 	}
-	for _, p := range splitCSV(*artifacts) {
+	for _, p := range artifactPaths {
 		id, err := b.addArtifact(p, *artifactsKind, "", repoID, actor)
 		if err != nil {
 			return err
@@ -173,7 +182,7 @@ func CmdLog(args []string) error {
 	// --locator/--path (migration 007): locators are the general identity
 	// of the Artifact envelope (ARNs are stable ids), so log can mark an
 	// external object as produced exactly like a file path.
-	for _, locator := range splitCSV(locatorCSV) {
+	for _, locator := range locatorValues {
 		id, err := b.addArtifact(locator, *artifactsKind, "", repoID, actor)
 		if err != nil {
 			return err

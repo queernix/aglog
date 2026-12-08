@@ -31,13 +31,17 @@ var predicateCardinality = map[string]bool{
 	"parent": false, "repository": false, "repositories": true,
 }
 
-func allowedPredicates() string {
+func predicateList() []string {
 	var ps []string
 	for p := range predicateCardinality {
 		ps = append(ps, p)
 	}
 	sort.Strings(ps)
-	return strings.Join(ps, ", ")
+	return ps
+}
+
+func allowedPredicates() string {
+	return strings.Join(predicateList(), ", ")
 }
 
 // ApplyLink mutates one edge on an existing document — single implementation
