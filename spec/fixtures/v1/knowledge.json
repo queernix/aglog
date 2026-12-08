@@ -1,0 +1,29 @@
+[
+  {
+    "@id": "Knowledge/k2",
+    "@type": "Knowledge",
+    "about": [
+      "Concept/sacct"
+    ],
+    "actors": [
+      "Actor/hermes"
+    ],
+    "at": "2026-11-29T11:30:00Z",
+    "discovered_in": "Activity/a2",
+    "project": "Project/xdmod",
+    "statement": "sacct Elapsed counts wall-clock seconds",
+    "supersedes": "Knowledge/k1"
+  },
+  {
+    "@id": "Knowledge/k1",
+    "@type": "Knowledge",
+    "about": [],
+    "actors": [
+      "Actor/hermes"
+    ],
+    "at": "2026-11-29T10:05:00Z",
+    "discovered_in": "Activity/a1",
+    "project": "Project/xdmod",
+    "statement": "ElapsedRaw is seconds"
+  }
+]
