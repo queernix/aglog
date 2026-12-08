@@ -102,8 +102,9 @@ func TestFetchGraphFiltersLive(t *testing.T) {
 	// backdated docs (five years old) to make the days window discriminate
 	old := "2020-01-01T00:00:00Z"
 	if _, err := c.Post([]map[string]any{
+		{"@type": "Concept", "@id": "Concept/old-concept", "label": "old concept"},
 		{"@type": "Activity", "@id": "Activity/old", "kind": "fix", "summary": "ancient act",
-			"at": old, "session": st.SessionID, "mentions": []any{}, "produced": []any{}, "related_to": []any{}},
+			"at": old, "session": st.SessionID, "mentions": []any{"Concept/old-concept"}, "produced": []any{}, "related_to": []any{}},
 		{"@type": "Knowledge", "@id": "Knowledge/oldk", "statement": "ancient lesson",
 			"at": old, "discovered_in": "Activity/old", "about": []any{}},
 	}, "tester", "backdate", false); err != nil {
@@ -130,14 +131,29 @@ func TestFetchGraphFiltersLive(t *testing.T) {
 		}
 	}
 
-	// project filter: project-one's chain only; other types all present
+	// project filter: project-one's chain only. The scoped project is the
+	// only Project node; other projects' untyped nodes are out of scope
+	// (the leak this test now pins shut); the in-scope session actor stays.
 	g, err = FetchGraph(c, GraphOptions{ProjectID: "Project/graph-one"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	p1 := ids(g)
-	if !p1["Project/graph-two"] || !p1["Actor/hermes"] {
-		t.Fatalf("project filter must keep other projects/agents: %v", p1)
+	if p1["Project/graph-two"] {
+		t.Fatalf("project filter must exclude other projects: %v", p1)
+	}
+	if !p1["Actor/hermes"] {
+		t.Fatalf("project filter must keep the in-scope session actor: %v", p1)
+	}
+	// graph-one's knowledge is about Concept/graphone; graph-two's is about
+	// Concept/graphtwo. Only the linked concept is in scope.
+	if !p1["Concept/graphone"] || p1["Concept/graphtwo"] {
+		t.Fatalf("project filter must scope concepts to in-scope links: %v", p1)
+	}
+	// the backdated activity's concept is project-linked, so it stays in
+	// scope even though the activity itself is outside any days window
+	if !p1["Concept/old-concept"] {
+		t.Fatalf("project filter must keep concepts linked by in-scope activities: %v", p1)
 	}
 	// the backdated docs hang off graph one's session, so they stay in
 	// scope; graph two's activity+knowledge must be gone
@@ -169,15 +185,37 @@ func TestFetchGraphFiltersLive(t *testing.T) {
 	if !fresh["Project/graph-one"] || !fresh["Actor/hermes"] {
 		t.Fatalf("days filter must keep projects/agents/sessions: %v", fresh)
 	}
+	// untyped nodes stay under a days-only filter (All Projects semantics)
+	if !fresh["Concept/graphone"] || !fresh["Concept/graphtwo"] {
+		t.Fatalf("days filter must keep untyped nodes: %v", fresh)
+	}
 
-	// both filters at once
+	// project + days: the days window limits Activity/Knowledge nodes only;
+	// untyped nodes stay (spec: days applies per-document to
+	// Activity/Knowledge, never to the untyped nodes scoped through them).
+	g, err = FetchGraph(c, GraphOptions{ProjectID: "Project/graph-one", Days: 365})
+	if err != nil {
+		t.Fatal(err)
+	}
+	windowed := ids(g)
+	if windowed["Activity/old"] || windowed["Knowledge/oldk"] {
+		t.Fatalf("days must drop backdated docs from the project graph: %v", windowed)
+	}
+	if !windowed["Concept/old-concept"] || !windowed["Concept/graphone"] {
+		t.Fatalf("days must not window untyped nodes: %v", windowed)
+	}
+
+	// both filters at once: project scope + days window
 	g, err = FetchGraph(c, GraphOptions{ProjectID: "Project/graph-two", Days: 365})
 	if err != nil {
 		t.Fatal(err)
 	}
 	both := ids(g)
-	if both["Activity/old"] || !both["Project/graph-one"] {
+	if both["Activity/old"] || both["Project/graph-one"] {
 		t.Fatalf("combined filters wrong: %v", both)
+	}
+	if !both["Concept/graphtwo"] || both["Concept/graphone"] {
+		t.Fatalf("combined filters must scope concepts to graph-two's chain: %v", both)
 	}
 	twoKs := 0
 	for id := range both {
@@ -187,6 +225,231 @@ func TestFetchGraphFiltersLive(t *testing.T) {
 	}
 	if twoKs != 1 {
 		t.Fatalf("project graph-two must have exactly 1 knowledge, got %d: %v", twoKs, both)
+	}
+}
+
+// TestFetchGraphProjectScopesLinkedNodesLive pins the project-scoped
+// untyped-node semantics: concepts/artifacts are global in All Projects but
+// in a project graph appear IFF an in-scope node links to them; repositories
+// follow the scoped project's repositories rel and in-scope artifacts;
+// actors follow in-scope sessions (+ operated_by owners); only the scoped
+// Project node is present. Two projects share one concept and each has
+// private concepts/artifacts, so the shared one must appear in both scoped
+// graphs while the private ones stay home.
+func TestFetchGraphProjectScopesLinkedNodesLive(t *testing.T) {
+	setupCmdDB(t)
+
+	// Project one: activity mentions shared+private concepts and produces a
+	// private artifact; knowledge is about shared + a private concept.
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Scope One",
+		"--repo", "scope-repo-one", "--repo-remote", "https://example.com/one.git"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdLog([]string{"--kind", "implement", "--summary", "scope one work",
+		"--mentions", "shared-scope,one-private", "--artifacts", "one.txt",
+		"--repo", "scope-repo-one"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdKnow([]string{"scope one lesson", "--about", "shared-scope,one-k-private"}); err != nil {
+		t.Fatal(err)
+	}
+	// an artifact whose repository is linked ONLY through the artifact
+	// (not through Project.repositories)
+	if err := CmdLog([]string{"--kind", "implement", "--summary", "artifact-only repo",
+		"--artifacts", "extra.txt", "--repo", "artifact-only"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdSession([]string{"end"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Project two: same shape, sharing only Concept/shared-scope.
+	if err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Scope Two",
+		"--repo", "scope-repo-two", "--repo-remote", "https://example.com/two.git"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdLog([]string{"--kind", "fix", "--summary", "scope two work",
+		"--mentions", "shared-scope,two-private", "--artifacts", "two.txt",
+		"--repo", "scope-repo-two"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdKnow([]string{"scope two lesson", "--about", "shared-scope,two-k-private"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CmdSession([]string{"end"}); err != nil {
+		t.Fatal(err)
+	}
+
+	c := NewClient(LoadConfig())
+	// A repository linked ONLY through Project.repositories (no artifact
+	// references it) — the other repository inclusion path.
+	if _, err := c.Post([]map[string]any{
+		{"@type": "Repository", "@id": "Repository/project-only", "name": "project-only"},
+	}, "tester", "seed project-only repo", false); err != nil {
+		t.Fatal(err)
+	}
+	// Project.repositories is not CLI-settable — seed it directly (the
+	// TestFetchGraphRepositoryLive precedent).
+	for projectID, repoIDs := range map[string][]any{
+		"Project/scope-one": {"Repository/scope-repo-one", "Repository/project-only"},
+		"Project/scope-two": {"Repository/scope-repo-two"},
+	} {
+		proj, found, err := c.GetOne(projectID)
+		if err != nil || !found {
+			t.Fatalf("project %s missing: found=%v err=%v", projectID, found, err)
+		}
+		proj["repositories"] = repoIDs
+		if err := c.Replace(proj, "tester", "seed project.repositories"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ids := func(g GraphJSON) map[string]bool {
+		m := map[string]bool{}
+		for _, n := range g.Nodes {
+			m[n.ID] = true
+		}
+		return m
+	}
+	oneArtifact, twoArtifact := ArtifactID("one.txt"), ArtifactID("two.txt")
+	extraArtifact := ArtifactID("extra.txt")
+
+	// project one: shared + one-private concepts, both artifacts, all three
+	// repositories (project rel + artifact rel), the scoped project only.
+	g, err := FetchGraph(c, GraphOptions{ProjectID: "Project/scope-one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1 := ids(g)
+	for _, id := range []string{
+		"Project/scope-one", "Actor/hermes",
+		"Concept/shared-scope", "Concept/one-private", "Concept/one-k-private",
+		oneArtifact, extraArtifact,
+		"Repository/scope-repo-one", "Repository/artifact-only", "Repository/project-only",
+	} {
+		if !p1[id] {
+			t.Fatalf("project scope-one missing %s: %v", id, p1)
+		}
+	}
+	for _, id := range []string{
+		"Project/scope-two",
+		"Concept/two-private", "Concept/two-k-private",
+		twoArtifact, "Repository/scope-repo-two",
+	} {
+		if p1[id] {
+			t.Fatalf("project scope-one leaked %s: %v", id, p1)
+		}
+	}
+
+	// project two: the shared concept appears here too; project one's
+	// private concepts/artifacts/repo stay out.
+	g, err = FetchGraph(c, GraphOptions{ProjectID: "Project/scope-two"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2 := ids(g)
+	for _, id := range []string{
+		"Project/scope-two", "Actor/hermes",
+		"Concept/shared-scope", "Concept/two-private", "Concept/two-k-private",
+		twoArtifact, "Repository/scope-repo-two",
+	} {
+		if !p2[id] {
+			t.Fatalf("project scope-two missing %s: %v", id, p2)
+		}
+	}
+	for _, id := range []string{
+		"Project/scope-one",
+		"Concept/one-private", "Concept/one-k-private",
+		oneArtifact, extraArtifact,
+		"Repository/scope-repo-one", "Repository/artifact-only", "Repository/project-only",
+	} {
+		if p2[id] {
+			t.Fatalf("project scope-two leaked %s: %v", id, p2)
+		}
+	}
+
+	// All Projects: unchanged — every project's untyped nodes are present.
+	g, err = FetchGraph(c, GraphOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := ids(g)
+	for _, id := range []string{
+		"Project/scope-one", "Project/scope-two",
+		"Concept/shared-scope", "Concept/one-private", "Concept/one-k-private",
+		"Concept/two-private", "Concept/two-k-private",
+		oneArtifact, twoArtifact, extraArtifact,
+		"Repository/scope-repo-one", "Repository/scope-repo-two",
+		"Repository/artifact-only", "Repository/project-only",
+	} {
+		if !all[id] {
+			t.Fatalf("All Projects graph missing %s: %v", id, all)
+		}
+	}
+}
+
+// TestFetchGraphProjectScopesActorTenancyLive pins the actor/identity half
+// of the project scope: in-scope sessions' actors plus their operated_by
+// owners (so no tenancy link dangles), and IdentityEntry scoped to those
+// actors via the Actor.identities relation (migration 006).
+func TestFetchGraphProjectScopesActorTenancyLive(t *testing.T) {
+	setupCmdDB(t)
+	c := NewClient(LoadConfig())
+	if _, err := c.Post([]map[string]any{
+		{"@type": "Actor", "@id": "Actor/jamie", "name": "jamie", "actor_type": "human",
+			"identities": []any{"IdentityEntry/jamie-gh"}},
+		{"@type": "IdentityEntry", "@id": "IdentityEntry/jamie-gh", "handle": "kj4tbt", "context": "github"},
+		{"@type": "Actor", "@id": "Actor/jamie/hermes", "name": "hermes", "actor_type": "agent",
+			"operated_by": "Actor/jamie", "identities": []any{"IdentityEntry/hermes-gh"}},
+		{"@type": "IdentityEntry", "@id": "IdentityEntry/hermes-gh", "handle": "hermes-bot", "context": "github"},
+		{"@type": "Actor", "@id": "Actor/other", "name": "other", "actor_type": "human",
+			"identities": []any{"IdentityEntry/other-gh"}},
+		{"@type": "IdentityEntry", "@id": "IdentityEntry/other-gh", "handle": "other-bot", "context": "github"},
+		{"@type": "Project", "@id": "Project/tenancy", "name": "Tenancy"},
+		{"@type": "Project", "@id": "Project/other", "name": "Other"},
+		{"@type": "Session", "@id": "Session/tenancy-1", "actor": "Actor/jamie/hermes",
+			"project": "Project/tenancy", "started_at": "2026-12-01T09:00:00Z"},
+		{"@type": "Session", "@id": "Session/other-1", "actor": "Actor/other",
+			"project": "Project/other", "started_at": "2026-12-01T09:00:00Z"},
+	}, "tester", "seed tenancy", false); err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := FetchGraph(c, GraphOptions{ProjectID: "Project/tenancy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := map[string]Node{}
+	for _, n := range g.Nodes {
+		nodes[n.ID] = n
+	}
+	agent, ok := nodes["Actor/jamie/hermes"]
+	if !ok {
+		t.Fatalf("in-scope session actor missing: %v", nodes)
+	}
+	owner, ok := nodes["Actor/jamie"]
+	if !ok {
+		t.Fatalf("operated_by owner missing (dangling tenancy link): %v", nodes)
+	}
+	if _, ok := nodes["Actor/other"]; ok {
+		t.Fatalf("other project's actor leaked: %v", nodes)
+	}
+	// IdentityEntry scoped to the in-scope actors materializes on them.
+	if len(agent.Identities) != 1 || agent.Identities[0].Handle != "hermes-bot" {
+		t.Fatalf("agent identities must materialize from in-scope entries: %+v", agent.Identities)
+	}
+	if len(owner.Identities) != 1 || owner.Identities[0].Handle != "kj4tbt" {
+		t.Fatalf("owner identities must materialize from in-scope entries: %+v", owner.Identities)
+	}
+	// the tenancy edge resolves inside the scoped node set
+	seen := false
+	for _, l := range g.Links {
+		if l.Source == "Actor/jamie/hermes" && l.Rel == "operated_by" && l.Target == "Actor/jamie" {
+			seen = true
+		}
+	}
+	if !seen {
+		t.Fatalf("operated_by link missing from scoped graph: %+v", g.Links)
 	}
 }
 
@@ -395,6 +658,97 @@ func TestGraphWoqlQueryAST(t *testing.T) {
 		kn[2]["subject"].(map[string]any)["variable"] != "A" ||
 		kn[3]["object"].(map[string]any)["node"] != "Project/p1" {
 		t.Fatalf("knowledge branch chain wrong: %v", kn)
+	}
+
+	// untyped-node branches: scoped to the project's own linked subgraph
+	// project branch: D pinned to the scoped project (only that Project node)
+	projBranch := branchConds(1)
+	if len(projBranch) != 3 || projBranch[1]["@type"] != "Equals" {
+		t.Fatalf("project branch must pin D to the scoped project: %v", projBranch)
+	}
+	// actor branch: Or(session actor, operated_by owner)
+	actorBranch := branchConds(0)
+	if len(actorBranch) != 3 {
+		t.Fatalf("actor branch must carry scope conditions: %v", actorBranch)
+	}
+	actorOr := actorBranch[1]["or"].([]map[string]any)
+	if len(actorOr) != 2 {
+		t.Fatalf("actor branch must have 2 disjuncts: %v", actorOr)
+	}
+	// concept branch: Or(activity mentions, knowledge about)
+	conceptBranch := branchConds(5)
+	if len(conceptBranch) != 3 {
+		t.Fatalf("concept branch must carry scope conditions: %v", conceptBranch)
+	}
+	conceptOr := conceptBranch[1]["or"].([]map[string]any)
+	if len(conceptOr) != 2 {
+		t.Fatalf("concept branch must have 2 disjuncts: %v", conceptOr)
+	}
+	cAct := conceptOr[0]["and"].([]map[string]any)
+	if cAct[0]["predicate"].(map[string]any)["node"] != "mentions" ||
+		cAct[0]["object"].(map[string]any)["variable"] != "D" {
+		t.Fatalf("concept activity disjunct must be (activity mentions D): %v", cAct)
+	}
+	cKn := conceptOr[1]["and"].([]map[string]any)
+	if cKn[0]["predicate"].(map[string]any)["node"] != "about" ||
+		cKn[0]["object"].(map[string]any)["variable"] != "D" {
+		t.Fatalf("concept knowledge disjunct must be (knowledge about D): %v", cKn)
+	}
+	// artifact branch: Or(produced, mentions, about)
+	artifactBranch := branchConds(6)
+	if len(artifactBranch) != 3 {
+		t.Fatalf("artifact branch must carry scope conditions: %v", artifactBranch)
+	}
+	artifactOr := artifactBranch[1]["or"].([]map[string]any)
+	if len(artifactOr) != 3 {
+		t.Fatalf("artifact branch must have 3 disjuncts: %v", artifactOr)
+	}
+	// repository branch: Or(project repositories, in-scope artifact repository)
+	repoBranch := branchConds(7)
+	if len(repoBranch) != 3 {
+		t.Fatalf("repository branch must carry scope conditions: %v", repoBranch)
+	}
+	repoOr := repoBranch[1]["or"].([]map[string]any)
+	if len(repoOr) != 2 {
+		t.Fatalf("repository branch must have 2 disjuncts: %v", repoOr)
+	}
+	if repoOr[0]["subject"].(map[string]any)["node"] != "Project/p1" ||
+		repoOr[0]["predicate"].(map[string]any)["node"] != "repositories" {
+		t.Fatalf("repository branch must include the scoped project's repositories rel: %v", repoOr[0])
+	}
+	// identity branch: Or(session actor identities, operated_by owner identities)
+	identityBranch := branchConds(8)
+	if len(identityBranch) != 3 {
+		t.Fatalf("identity branch must carry scope conditions: %v", identityBranch)
+	}
+	identityOr := identityBranch[1]["or"].([]map[string]any)
+	if len(identityOr) != 2 {
+		t.Fatalf("identity branch must have 2 disjuncts: %v", identityOr)
+	}
+
+	// project + days: the days window stays on Activity/Knowledge only —
+	// untyped-node scope disjuncts carry no days condition (spec: days
+	// limits Activity/Knowledge nodes; untyped nodes are not windowed).
+	q = graphWoqlQuery(GraphOptions{ProjectID: "Project/p1"}, "2026-11-24T12:00:00Z")
+	ors = q["or"].([]map[string]any)
+	hasGte := func(cond map[string]any) bool {
+		and, ok := cond["and"].([]map[string]any)
+		return ok && len(and) == 2 && and[1]["@type"] == "Gte"
+	}
+	lastHasGte := func(d map[string]any) bool {
+		conds, _ := d["and"].([]map[string]any)
+		if len(conds) == 0 {
+			return false
+		}
+		return hasGte(conds[len(conds)-1])
+	}
+	for _, i := range []int{0, 5, 6, 7, 8} {
+		or := ors[i]["and"].([]map[string]any)[1]["or"].([]map[string]any)
+		for j, d := range or {
+			if lastHasGte(d) {
+				t.Fatalf("branch %d disjunct %d must not carry a days condition: %v", i, j, d)
+			}
+		}
 	}
 
 	// days filter: Gte with a typed dateTime literal on activity+knowledge branches

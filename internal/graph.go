@@ -233,38 +233,170 @@ func FetchGraph(c *Client, opts GraphOptions) (GraphJSON, error) {
 //     no discovered_in is out of scope once a project is set)
 //   - days (cutoff non-empty): activities+knowledge with at >= cutoff
 //     (Gte, typed xsd:dateTime); sessions, and the untyped nodes, stay
+//
+// The untyped branches (Concept, Artifact, Repository, Actor,
+// IdentityEntry) are NOT unconditional under a project scope — that was the
+// leak: every project graph carried the whole database's untyped nodes.
+// They are scoped to the project's own linked subgraph:
+//   - Concept: an in-scope Activity mentions it OR in-scope Knowledge is
+//     about it
+//   - Artifact: the same linked-to-in-scope rule (produced/mentions/about)
+//   - Repository: the scoped project's repositories rel and/or an in-scope
+//     artifact's repository rel
+//   - Actor: in-scope sessions' actor rel plus their operated_by owners (so
+//     no operated_by link dangles)
+//   - IdentityEntry: identities of those in-scope actors (Actor.identities)
+//   - Project: only the scoped project
+//
+// The scope subqueries reuse the project scope of the typed branches. The
+// days window stays exactly where it was — on the Activity/Knowledge
+// branches only (spec: days limits Activity/Knowledge nodes) — so untyped
+// nodes are not windowed. All Projects (ProjectID == "") leaves every
+// branch unconditional, unchanged.
 func graphWoqlQuery(opts GraphOptions, cutoff string) map[string]any {
 	var sessConds, actConds, knConds []map[string]any
+	var actorConds, projectConds, conceptConds, artifactConds, repoConds, identityConds []map[string]any
 	if opts.ProjectID != "" {
+		p := opts.ProjectID
 		sessConds = append(sessConds,
-			woqlTriple(woqlNodeVar("D"), woqlNodeConst("project"), woqlValueNode(opts.ProjectID)))
+			woqlTriple(woqlNodeVar("D"), woqlNodeConst("project"), woqlValueNode(p)))
 		actConds = append(actConds,
 			woqlTriple(woqlNodeVar("D"), woqlNodeConst("session"), woqlValueVar("S")),
-			woqlTriple(woqlNodeVar("S"), woqlNodeConst("project"), woqlValueNode(opts.ProjectID)))
+			woqlTriple(woqlNodeVar("S"), woqlNodeConst("project"), woqlValueNode(p)))
 		knConds = append(knConds,
 			woqlTriple(woqlNodeVar("D"), woqlNodeConst("discovered_in"), woqlValueVar("A")),
 			woqlTriple(woqlNodeVar("A"), woqlNodeConst("session"), woqlValueVar("S")),
-			woqlTriple(woqlNodeVar("S"), woqlNodeConst("project"), woqlValueNode(opts.ProjectID)))
+			woqlTriple(woqlNodeVar("S"), woqlNodeConst("project"), woqlValueNode(p)))
+
+		// Project: only the scoped project node.
+		projectConds = append(projectConds,
+			woqlEquals(woqlNodeVar("D"), woqlNodeConst(p)))
+
+		// Concept: linked from an in-scope Activity (mentions) or
+		// in-scope Knowledge (about).
+		conceptConds = append(conceptConds, woqlOr(
+			graphScopeAnd(
+				woqlTriple(woqlNodeVar("CMA"), woqlNodeConst("mentions"), woqlValueVar("D")),
+				graphScopeActivity("CMA", "CMS", p)),
+			graphScopeAnd(
+				woqlTriple(woqlNodeVar("CK"), woqlNodeConst("about"), woqlValueVar("D")),
+				graphScopeKnowledge("CK", "CKA", "CKS", p)),
+		))
+
+		// Artifact: same linked-to-in-scope rule (produced/mentions/about).
+		artifactConds = append(artifactConds, woqlOr(
+			graphScopeAnd(
+				woqlTriple(woqlNodeVar("APA"), woqlNodeConst("produced"), woqlValueVar("D")),
+				graphScopeActivity("APA", "APS", p)),
+			graphScopeAnd(
+				woqlTriple(woqlNodeVar("AMA"), woqlNodeConst("mentions"), woqlValueVar("D")),
+				graphScopeActivity("AMA", "AMS", p)),
+			graphScopeAnd(
+				woqlTriple(woqlNodeVar("AKA"), woqlNodeConst("about"), woqlValueVar("D")),
+				graphScopeKnowledge("AKA", "AKAA", "AKAS", p)),
+		))
+
+		// Repository: the scoped project's repositories rel, plus the
+		// repository of any in-scope artifact.
+		repoConds = append(repoConds, woqlOr(
+			woqlTriple(woqlNodeConst(p), woqlNodeConst("repositories"), woqlValueVar("D")),
+			woqlAnd(
+				woqlTriple(woqlNodeVar("RA"), woqlNodeConst("repository"), woqlValueVar("D")),
+				woqlOr(
+					graphScopeAnd(
+						woqlTriple(woqlNodeVar("RPA"), woqlNodeConst("produced"), woqlValueVar("RA")),
+						graphScopeActivity("RPA", "RPS", p)),
+					graphScopeAnd(
+						woqlTriple(woqlNodeVar("RMA"), woqlNodeConst("mentions"), woqlValueVar("RA")),
+						graphScopeActivity("RMA", "RMS", p)),
+					graphScopeAnd(
+						woqlTriple(woqlNodeVar("RKA"), woqlNodeConst("about"), woqlValueVar("RA")),
+						graphScopeKnowledge("RKA", "RKAA", "RKAS", p)),
+				),
+			),
+		))
+
+		// Actor: in-scope sessions' actor rel plus their operated_by owners.
+		actorConds = append(actorConds, woqlOr(
+			woqlAnd(
+				woqlTriple(woqlNodeVar("SA"), woqlNodeConst("actor"), woqlValueVar("D")),
+				woqlTriple(woqlNodeVar("SA"), woqlNodeConst("project"), woqlValueNode(p)),
+			),
+			woqlAnd(
+				woqlTriple(woqlNodeVar("SO"), woqlNodeConst("actor"), woqlValueVar("SOA")),
+				woqlTriple(woqlNodeVar("SO"), woqlNodeConst("project"), woqlValueNode(p)),
+				woqlTriple(woqlNodeVar("SOA"), woqlNodeConst("operated_by"), woqlValueVar("D")),
+			),
+		))
+
+		// IdentityEntry: identities of the in-scope actors (session actors
+		// plus operated_by owners) via the Actor.identities relation.
+		identityConds = append(identityConds, woqlOr(
+			woqlAnd(
+				woqlTriple(woqlNodeVar("IS"), woqlNodeConst("actor"), woqlValueVar("IA")),
+				woqlTriple(woqlNodeVar("IS"), woqlNodeConst("project"), woqlValueNode(p)),
+				woqlTriple(woqlNodeVar("IA"), woqlNodeConst("identities"), woqlValueVar("D")),
+			),
+			woqlAnd(
+				woqlTriple(woqlNodeVar("IO"), woqlNodeConst("actor"), woqlValueVar("IOA")),
+				woqlTriple(woqlNodeVar("IO"), woqlNodeConst("project"), woqlValueNode(p)),
+				woqlTriple(woqlNodeVar("IOA"), woqlNodeConst("operated_by"), woqlValueVar("IOW")),
+				woqlTriple(woqlNodeVar("IOW"), woqlNodeConst("identities"), woqlValueVar("D")),
+			),
+		))
 	}
 	if cutoff != "" {
 		actConds = append(actConds, woqlAtAfter(cutoff))
 		knConds = append(knConds, woqlAtAfter(cutoff))
 	}
 	return woqlOr(
-		woqlDocBranch("Actor"),
-		woqlDocBranch("Project"),
+		woqlDocBranch("Actor", actorConds...),
+		woqlDocBranch("Project", projectConds...),
 		woqlDocBranch("Session", sessConds...),
 		woqlDocBranch("Activity", actConds...),
 		woqlDocBranch("Knowledge", knConds...),
-		woqlDocBranch("Concept"),
-		woqlDocBranch("Artifact"),
-		woqlDocBranch("Repository"), // 8th branch (Task 18e)
-		// 9th branch (migration 006): the actor identity handles — NOT a
+		woqlDocBranch("Concept", conceptConds...),
+		woqlDocBranch("Artifact", artifactConds...),
+		woqlDocBranch("Repository", repoConds...),
+		// IdentityEntry (migration 006): the actor identity handles — NOT a
 		// node type, they materialize into Actor nodes. A database without
 		// the class answers an empty branch (probed: the pattern simply
 		// has no solutions, no error).
-		woqlDocBranch("IdentityEntry"),
+		woqlDocBranch("IdentityEntry", identityConds...),
 	)
+}
+
+// graphScopeActivity binds actVar to an activity in the project's scope —
+// its session has project=p. sessVar is the session join variable; every
+// variable name must be unique within the enclosing conjunction (WOQL
+// variables join). The days window is deliberately NOT applied here: it
+// limits Activity/Knowledge nodes only (spec), never the untyped nodes
+// scoped through them.
+func graphScopeActivity(actVar, sessVar, projectID string) []map[string]any {
+	return []map[string]any{
+		woqlTriple(woqlNodeVar(actVar), woqlNodeConst("session"), woqlValueVar(sessVar)),
+		woqlTriple(woqlNodeVar(sessVar), woqlNodeConst("project"), woqlValueNode(projectID)),
+	}
+}
+
+// graphScopeKnowledge binds knVar to knowledge in the project's scope —
+// discovered_in an activity of the project (a knowledge with no
+// discovered_in is out of scope). actVar/sessVar are the join variables.
+// Like graphScopeActivity it carries no days condition (spec: days limits
+// Activity/Knowledge nodes only).
+func graphScopeKnowledge(knVar, actVar, sessVar, projectID string) []map[string]any {
+	return []map[string]any{
+		woqlTriple(woqlNodeVar(knVar), woqlNodeConst("discovered_in"), woqlValueVar(actVar)),
+		woqlTriple(woqlNodeVar(actVar), woqlNodeConst("session"), woqlValueVar(sessVar)),
+		woqlTriple(woqlNodeVar(sessVar), woqlNodeConst("project"), woqlValueNode(projectID)),
+	}
+}
+
+// graphScopeAnd prepends the link triple (the untyped node D/RA is its
+// object) to an in-scope activity/knowledge condition list and returns the
+// conjunction — the "linked from an in-scope node" shape.
+func graphScopeAnd(link map[string]any, scope []map[string]any) map[string]any {
+	return woqlAnd(append([]map[string]any{link}, scope...)...)
 }
 
 // CmdGraph prints node-link JSON, optionally limited to a recency window.
