@@ -91,7 +91,7 @@ func BuildGraph(actors []Actor, projects []Project, sessions []Session, activiti
 		add(c, c.Label())
 	}
 	for _, art := range artifacts {
-		add(art, truncate(art.Path(), 44))
+		add(art, truncate(art.Locator(), 44))
 	}
 	for _, r := range repositories {
 		add(r, r.Name()) // 8th node kind (Task 18e): label = canonical name
@@ -133,6 +133,11 @@ func BuildGraph(actors []Actor, projects []Project, sessions []Session, activiti
 		for _, t := range a.RelatedTo() {
 			link(a.ID(), "related_to", t)
 		}
+		// references (migration 007): the external-object artifacts this
+		// activity is about — the 17th link predicate.
+		for _, t := range a.References() {
+			link(a.ID(), "references", t)
+		}
 		// 14th link predicate: activity-level attribution, rendered ONLY on
 		// deviation from the session primary.
 		for _, t := range a.Actors() {
@@ -145,6 +150,11 @@ func BuildGraph(actors []Actor, projects []Project, sessions []Session, activiti
 		link(k.ID(), "discovered_in", k.DiscoveredIn())
 		for _, t := range k.About() {
 			link(k.ID(), "about", t)
+		}
+		// references (migration 007): the external-object artifacts this
+		// knowledge is about.
+		for _, t := range k.References() {
+			link(k.ID(), "references", t)
 		}
 		link(k.ID(), "supersedes", k.Supersedes())
 	}
@@ -164,6 +174,12 @@ func BuildGraph(actors []Actor, projects []Project, sessions []Session, activiti
 	}
 	for _, a := range artifacts {
 		link(a.ID(), "repository", a.RepositoryID())
+		// Object-graph edges (migration 007): references is a Set;
+		// part_of is the single containment edge.
+		for _, t := range a.References() {
+			link(a.ID(), "references", t)
+		}
+		link(a.ID(), "part_of", a.PartOf())
 	}
 	return g
 }
@@ -283,36 +299,25 @@ func graphWoqlQuery(opts GraphOptions, cutoff string) map[string]any {
 				graphScopeKnowledge("CK", "CKA", "CKS", p)),
 		))
 
-		// Artifact: same linked-to-in-scope rule (produced/mentions/about).
-		artifactConds = append(artifactConds, woqlOr(
-			graphScopeAnd(
-				woqlTriple(woqlNodeVar("APA"), woqlNodeConst("produced"), woqlValueVar("D")),
-				graphScopeActivity("APA", "APS", p)),
-			graphScopeAnd(
-				woqlTriple(woqlNodeVar("AMA"), woqlNodeConst("mentions"), woqlValueVar("D")),
-				graphScopeActivity("AMA", "AMS", p)),
-			graphScopeAnd(
-				woqlTriple(woqlNodeVar("AKA"), woqlNodeConst("about"), woqlValueVar("D")),
-				graphScopeKnowledge("AKA", "AKAA", "AKAS", p)),
-		))
+		// Artifact: the linked-to-in-scope rule PLUS the external-object
+		// graph closure (migration 007). Direct seeds are produced/mentions/
+		// about (the pre-007 rule), Activity.references, and
+		// Knowledge.references from in-scope activities/knowledge. From
+		// those seed artifacts, WOQL PathPlus(references|part_of) pulls the
+		// transitive object closure (instance -> AMI/role/account, role ->
+		// policy), so a referenced object arrives with its dependency
+		// subgraph while the other project's objects stay excluded.
+		artifactConds = append(artifactConds, graphArtifactScope("D", p))
 
 		// Repository: the scoped project's repositories rel, plus the
-		// repository of any in-scope artifact.
+		// repository of any in-scope artifact (direct references and the
+		// migration-007 object closure — so no artifact→repository link
+		// dangles).
 		repoConds = append(repoConds, woqlOr(
 			woqlTriple(woqlNodeConst(p), woqlNodeConst("repositories"), woqlValueVar("D")),
 			woqlAnd(
 				woqlTriple(woqlNodeVar("RA"), woqlNodeConst("repository"), woqlValueVar("D")),
-				woqlOr(
-					graphScopeAnd(
-						woqlTriple(woqlNodeVar("RPA"), woqlNodeConst("produced"), woqlValueVar("RA")),
-						graphScopeActivity("RPA", "RPS", p)),
-					graphScopeAnd(
-						woqlTriple(woqlNodeVar("RMA"), woqlNodeConst("mentions"), woqlValueVar("RA")),
-						graphScopeActivity("RMA", "RMS", p)),
-					graphScopeAnd(
-						woqlTriple(woqlNodeVar("RKA"), woqlNodeConst("about"), woqlValueVar("RA")),
-						graphScopeKnowledge("RKA", "RKAA", "RKAS", p)),
-				),
+				graphArtifactScope("RA", p),
 			),
 		))
 
@@ -397,6 +402,59 @@ func graphScopeKnowledge(knVar, actVar, sessVar, projectID string) []map[string]
 // conjunction — the "linked from an in-scope node" shape.
 func graphScopeAnd(link map[string]any, scope []map[string]any) map[string]any {
 	return woqlAnd(append([]map[string]any{link}, scope...)...)
+}
+
+// graphArtifactDirect binds the artifact variable v to an artifact directly
+// linked into the project's scope: produced/mentions/about (the pre-007
+// linked-to-in-scope rule) plus Activity.references and
+// Knowledge.references from in-scope activities/knowledge. The variable
+// prefix v keeps every join variable distinct per invocation (WOQL
+// variables join globally within a conjunction).
+func graphArtifactDirect(v, projectID string) map[string]any {
+	return woqlOr(
+		graphScopeAnd(
+			woqlTriple(woqlNodeVar(v+"PA"), woqlNodeConst("produced"), woqlValueVar(v)),
+			graphScopeActivity(v+"PA", v+"PS", projectID)),
+		graphScopeAnd(
+			woqlTriple(woqlNodeVar(v+"MA"), woqlNodeConst("mentions"), woqlValueVar(v)),
+			graphScopeActivity(v+"MA", v+"MS", projectID)),
+		graphScopeAnd(
+			woqlTriple(woqlNodeVar(v+"KA"), woqlNodeConst("about"), woqlValueVar(v)),
+			graphScopeKnowledge(v+"KA", v+"KAA", v+"KAS", projectID)),
+		graphScopeAnd(
+			woqlTriple(woqlNodeVar(v+"XA"), woqlNodeConst("references"), woqlValueVar(v)),
+			graphScopeActivity(v+"XA", v+"XS", projectID)),
+		graphScopeAnd(
+			woqlTriple(woqlNodeVar(v+"KRA"), woqlNodeConst("references"), woqlValueVar(v)),
+			graphScopeKnowledge(v+"KRA", v+"KRAA", v+"KRAS", projectID)),
+	)
+}
+
+// graphArtifactScope is the complete project-scoped artifact condition:
+// the direct in-scope artifacts plus the transitive object closure over
+// references|part_of (migration 007). The closure starts from a directly
+// in-scope seed artifact (a distinct variable, v+"OS") and walks one or more
+// edges — PathPlus — so a referenced EC2 instance pulls its AMI, role and
+// account, and the role's policy. Path is cycle-safe; the closure is
+// unbounded (no artificial hop limit). It is a REACHABILITY rule, not an
+// ownership rule: an object linked into two projects appears in both, while
+// an unlinked object in another project stays excluded.
+func graphArtifactScope(v, projectID string) map[string]any {
+	seed := v + "OS"
+	return woqlOr(
+		graphArtifactDirect(v, projectID),
+		woqlAnd(
+			graphArtifactDirect(seed, projectID),
+			woqlPath(
+				woqlValueVar(seed),
+				woqlPathPlus(woqlPathOr(
+					woqlPathPredicate("references"),
+					woqlPathPredicate("part_of"),
+				)),
+				woqlValueVar(v),
+			),
+		),
+	)
 }
 
 // CmdGraph prints node-link JSON, optionally limited to a recency window.

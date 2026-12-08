@@ -162,7 +162,8 @@ func (b *writeBatch) addRepository(name, remote, path string) (string, error) {
 	return id, nil
 }
 
-// addArtifact ensures an Artifact in the batch. The optional commit pin
+// addArtifact ensures an Artifact in the batch, keyed by locator. The
+// optional commit pin
 // and repository edge are written INLINE on a newly created artifact —
 // the common forward path lands the complete document (identical shape to
 // ensure-then-pin-then-attach) in the event's one commit, no residual
@@ -171,12 +172,12 @@ func (b *writeBatch) addRepository(name, remote, path string) (string, error) {
 // rare path: pin/attach on pre-existing artifacts stay separate commits).
 // Pins that already match the stored values are no-ops
 // (attachArtifact* semantics).
-func (b *writeBatch) addArtifact(path, kind, commit, repoID, author string) (string, error) {
-	id := ArtifactID(path)
+func (b *writeBatch) addArtifact(locator, kind, commit, repoID, author string) (string, error) {
+	id := ArtifactID(locator)
 	if _, found, err := b.c.GetOne(id); err != nil {
 		return "", err
 	} else if !found {
-		doc := map[string]any{"@type": "Artifact", "@id": id, "path": path, "at": nowUTC()}
+		doc := map[string]any{"@type": "Artifact", "@id": id, "locator": locator, "at": nowUTC()}
 		if kind != "" {
 			doc["kind"] = kind
 		}

@@ -15,11 +15,17 @@ import (
 // Session.repository / Artifact.repository (single), Project.repositories (Set).
 // co_mention (migration 004) is the Project↔Project provenance edge derived
 // when one write mentions 2+ projects — Set-typed like every derived/coded
-// relation, curatable post-hoc like the rest.
+// relation, curatable post-hoc like the rest. Migration 007 adds the
+// external-object `references` Set (Activity→Artifact, Knowledge→Artifact,
+// Artifact→Artifact); `part_of` was already single-valued for
+// Activity→Activity and now also covers Artifact→Artifact containment.
+// The distinct link.rel strings are 17 with `references` (part_of was
+// already one of the 16).
 var predicateCardinality = map[string]bool{
 	"mentions": true, "produced": true, "related_to": true, "about": true,
 	"actors":     true,
 	"co_mention": true,
+	"references": true,
 	"part_of":    false, "supersedes": false, "discovered_in": false,
 	"project": false, "session": false, "actor": false,
 	"parent": false, "repository": false, "repositories": true,

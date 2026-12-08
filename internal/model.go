@@ -254,7 +254,12 @@ func (d Session) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
 type Activity struct {
 	id, kind, summary, detail, at, sessionID, partOf string
 	mentions, produced, relatedTo, actors            []string
-	outcome                                          string
+	// references (migration 007) are the external-object artifacts this
+	// activity is about — the flexible Artifact envelope's inbound edge
+	// (an AWS instance, an IAM role, ...). Set-typed; distinct from the
+	// produced artifacts (what the activity created).
+	references []string
+	outcome    string
 }
 
 func (d Activity) ID() string          { return d.id }
@@ -277,12 +282,17 @@ func (d Activity) RelatedTo() []string { return d.relatedTo }
 func (d Activity) Actors() []string { return d.actors }
 func (d Activity) Outcome() string  { return d.outcome }
 
+// References is the external-object artifact set (migration 007): what the
+// activity is about, distinct from what it produced.
+func (d Activity) References() []string { return d.references }
+
 func parseActivity(raw map[string]any) Activity {
 	return Activity{id: str(raw, "@id"), kind: str(raw, "kind"), summary: str(raw, "summary"),
 		detail: str(raw, "detail"), at: str(raw, "at"), sessionID: str(raw, "session"),
 		partOf: str(raw, "part_of"), mentions: idList(raw, "mentions"),
 		produced: idList(raw, "produced"), relatedTo: idList(raw, "related_to"),
-		actors: idList(raw, "actors"), outcome: str(raw, "outcome")}
+		actors: idList(raw, "actors"), references: idList(raw, "references"),
+		outcome: str(raw, "outcome")}
 }
 
 func (d Activity) Raw() map[string]any {
@@ -302,6 +312,9 @@ func (d Activity) Raw() map[string]any {
 	// attributed by this writer" rather than "no actors".
 	if len(d.actors) > 0 {
 		raw["actors"] = d.actors
+	}
+	if len(d.references) > 0 {
+		raw["references"] = d.references
 	}
 	if d.outcome != "" {
 		raw["outcome"] = d.outcome
@@ -341,6 +354,9 @@ func (d Concept) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) }
 type Knowledge struct {
 	id, statement, detail, at, discoveredIn, supersedes string
 	about                                               []string
+	// references (migration 007) are the external-object artifacts this
+	// knowledge is about — the flexible Artifact envelope's inbound edge.
+	references []string
 }
 
 func (d Knowledge) ID() string           { return d.id }
@@ -352,10 +368,13 @@ func (d Knowledge) DiscoveredIn() string { return d.discoveredIn }
 func (d Knowledge) About() []string      { return d.about }
 func (d Knowledge) Supersedes() string   { return d.supersedes }
 
+// References is the external-object artifact set (migration 007).
+func (d Knowledge) References() []string { return d.references }
+
 func parseKnowledge(raw map[string]any) Knowledge {
 	return Knowledge{id: str(raw, "@id"), statement: str(raw, "statement"), detail: str(raw, "detail"),
 		at: str(raw, "at"), discoveredIn: str(raw, "discovered_in"), supersedes: str(raw, "supersedes"),
-		about: idList(raw, "about")}
+		about: idList(raw, "about"), references: idList(raw, "references")}
 }
 
 func (d Knowledge) Raw() map[string]any {
@@ -370,6 +389,9 @@ func (d Knowledge) Raw() map[string]any {
 	if d.supersedes != "" {
 		raw["supersedes"] = d.supersedes
 	}
+	if len(d.references) > 0 {
+		raw["references"] = d.references
+	}
 	return raw
 }
 
@@ -377,28 +399,52 @@ func (d Knowledge) MarshalJSON() ([]byte, error) { return json.Marshal(d.Raw()) 
 
 // --- Artifact ---
 
+// Artifact is the generic external-object envelope (migration 007): any
+// addressable thing — a file, a commit, an AWS EC2 instance / IAM role /
+// account / AMI, a future domain's object — is one Artifact keyed by its
+// locator (ArtifactID is sha256(locator)[:16], so an ARN is a stable id).
+// `kind` is the namespaced type discriminator ("aws:ec2:instance", ...);
+// `label` is the optional human display name; `properties` is arbitrary
+// JSON (sys:JSON); `references`/`part_of` are the object-graph edges the
+// project-scoped graph closure walks. Deliberately UNEMBEDDED
+// (identifier-shaped, the thin-type rule).
 type Artifact struct {
-	id, path, kind, at, repositoryID string
-	commit                           string
+	id, locator, kind, label, at, repositoryID string
+	commit                                     string
+	properties                                 any
+	hasProperties                              bool
+	references                                 []string
+	partOf                                     string
 }
 
 func (d Artifact) ID() string           { return d.id }
 func (d Artifact) Type() string         { return "Artifact" }
-func (d Artifact) Path() string         { return d.path }
+func (d Artifact) Locator() string      { return d.locator }
 func (d Artifact) Kind() string         { return d.kind }
+func (d Artifact) Label() string        { return d.label }
 func (d Artifact) At() string           { return d.at }
 func (d Artifact) RepositoryID() string { return d.repositoryID }
 func (d Artifact) Commit() string       { return d.commit }
+func (d Artifact) Properties() any      { return d.properties }
+func (d Artifact) HasProperties() bool  { return d.hasProperties }
+func (d Artifact) References() []string { return d.references }
+func (d Artifact) PartOf() string       { return d.partOf }
 
 func parseArtifact(raw map[string]any) Artifact {
-	return Artifact{id: str(raw, "@id"), path: str(raw, "path"), kind: str(raw, "kind"),
-		at: str(raw, "at"), repositoryID: str(raw, "repository"), commit: str(raw, "commit")}
+	props, hasProps := raw["properties"]
+	return Artifact{id: str(raw, "@id"), locator: str(raw, "locator"), kind: str(raw, "kind"),
+		label: str(raw, "label"), at: str(raw, "at"), repositoryID: str(raw, "repository"),
+		commit: str(raw, "commit"), properties: props, hasProperties: hasProps,
+		references: idList(raw, "references"), partOf: str(raw, "part_of")}
 }
 
 func (d Artifact) Raw() map[string]any {
-	raw := map[string]any{"@type": "Artifact", "@id": d.id, "path": d.path}
+	raw := map[string]any{"@type": "Artifact", "@id": d.id, "locator": d.locator}
 	if d.kind != "" {
 		raw["kind"] = d.kind
+	}
+	if d.label != "" {
+		raw["label"] = d.label
 	}
 	if d.at != "" {
 		raw["at"] = d.at
@@ -408,6 +454,15 @@ func (d Artifact) Raw() map[string]any {
 	}
 	if d.commit != "" {
 		raw["commit"] = d.commit
+	}
+	if d.hasProperties {
+		raw["properties"] = d.properties
+	}
+	if len(d.references) > 0 {
+		raw["references"] = d.references
+	}
+	if d.partOf != "" {
+		raw["part_of"] = d.partOf
 	}
 	return raw
 }

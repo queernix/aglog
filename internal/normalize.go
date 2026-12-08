@@ -33,9 +33,10 @@ func Slugify(s string) string {
 	return strings.Trim(b.String(), "-")
 }
 
-// ArtifactID derives a deterministic id from an artifact path.
-func ArtifactID(path string) string {
-	sum := sha256.Sum256([]byte(path))
+// ArtifactID derives a deterministic id from an artifact locator. ARNs
+// (and any other stable locator) are stable ids by construction.
+func ArtifactID(locator string) string {
+	sum := sha256.Sum256([]byte(locator))
 	return "Artifact/" + hex.EncodeToString(sum[:])[:16]
 }
 
@@ -124,15 +125,18 @@ func IdentityEntryID(actorID, handle, context string) string {
 // the disease this cures: fresh ids on every pass, forever.
 
 // SeedActivityID derives the deterministic id of a seeded Activity from
-// its identity: (kind, summary, produced ids, mention ids). The sets are
-// sorted — mention/argument order is not identity — and the components are
-// NUL-joined (ids cannot contain NUL; a NUL inside a summary could alias
-// identities, which the operator-driven seed path accepts deliberately).
-// The session is deliberately NOT part of the identity: a seeded event is
-// identified by WHAT it says, not which run said it — that is what makes
-// re-seeding idempotent across sessions.
-func SeedActivityID(kind, summary string, produced, mentions []string) string {
-	return hashID("Activity", kind, summary, joinSorted(produced), joinSorted(mentions))
+// its identity: (kind, summary, produced ids, mention ids, reference ids).
+// The sets are sorted — mention/argument order is not identity — and the
+// components are NUL-joined (ids cannot contain NUL; a NUL inside a summary
+// could alias identities, which the operator-driven seed path accepts
+// deliberately). The session is deliberately NOT part of the identity: a
+// seeded event is identified by WHAT it says, not which run said it — that
+// is what makes re-seeding idempotent across sessions. The external-object
+// reference set (migration 007) IS part of the identity: an activity about
+// instance A must not converge with an otherwise-identical one about
+// instance B.
+func SeedActivityID(kind, summary string, produced, mentions, references []string) string {
+	return hashID("Activity", kind, summary, joinSorted(produced), joinSorted(mentions), joinSorted(references))
 }
 
 // SeedKnowledgeID derives the deterministic id of a seeded Knowledge from

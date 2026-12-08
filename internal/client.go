@@ -277,7 +277,11 @@ func (c *Client) docPathRef(ref string) string {
 // ListAt returns all instance documents of one type, pinned to ref
 // ("" = head).
 func (c *Client) ListAt(docType, ref string) ([]map[string]any, error) {
-	params := url.Values{"type": {docType}, "as_list": {"true"}, "unfold": {"false"}}
+	// unfold=true: class references still serialize as ids, but sys:JSON
+	// properties (migration 007) must come back as their JSON value — with
+	// unfold=false the engine returns the content-addressed storage IRI
+	// instead, so a read→modify→Replace would write the IRI string back.
+	params := url.Values{"type": {docType}, "as_list": {"true"}, "unfold": {"true"}}
 	data, status, err := c.do("GET", c.docPathRef(ref), params, nil)
 	if err != nil {
 		return nil, err
@@ -298,11 +302,12 @@ func (c *Client) List(docType string) ([]map[string]any, error) {
 }
 
 // ListAllDocs returns EVERY instance document (all @types): as_list with
-// unfold=false so references stay id strings. rc3 silently ignores
+// unfold=true (references stay id strings; sys:JSON properties are
+// unfolded). rc3 silently ignores
 // unknown GET params, so callers filtering by @type must sanity-check the
 // returned @types client-side — this method applies no filter at all.
 func (c *Client) ListAllDocs() ([]map[string]any, error) {
-	params := url.Values{"as_list": {"true"}, "unfold": {"false"}}
+	params := url.Values{"as_list": {"true"}, "unfold": {"true"}}
 	data, status, err := c.do("GET", c.docPath(), params, nil)
 	if err != nil {
 		return nil, err
@@ -321,7 +326,9 @@ func (c *Client) ListAllDocs() ([]map[string]any, error) {
 // found=false when absent (at that ref — a document created after ref
 // is simply not there yet).
 func (c *Client) GetOneAt(id, ref string) (map[string]any, bool, error) {
-	params := url.Values{"id": {id}, "as_list": {"true"}, "unfold": {"false"}}
+	// unfold=true so sys:JSON properties (migration 007) round-trip as
+	// their JSON value; class references remain ids.
+	params := url.Values{"id": {id}, "as_list": {"true"}, "unfold": {"true"}}
 	data, status, err := c.do("GET", c.docPathRef(ref), params, nil)
 	if err != nil {
 		return nil, false, err
@@ -430,6 +437,28 @@ func woqlAnd(conds ...map[string]any) map[string]any {
 }
 func woqlOr(conds ...map[string]any) map[string]any {
 	return map[string]any{"@type": "Or", "or": conds}
+}
+
+// woqlPath builds a transitive-closure edge pattern: Path(subject, pattern,
+// object) binds every object reachable by following `pattern` from the
+// bound subject. PathPlus requires at least one hop; PathOr alternates
+// predicates; PathPredicate is one edge. WOQL's Path is cycle-safe (a node
+// already on the walk is not re-entered), so an unbounded transitive
+// closure cannot loop on reference cycles.
+func woqlPath(subject, pattern, object map[string]any) map[string]any {
+	return map[string]any{"@type": "Path", "subject": subject, "pattern": pattern, "object": object}
+}
+
+func woqlPathPredicate(predicate string) map[string]any {
+	return map[string]any{"@type": "PathPredicate", "predicate": predicate}
+}
+
+func woqlPathOr(patterns ...map[string]any) map[string]any {
+	return map[string]any{"@type": "PathOr", "or": patterns}
+}
+
+func woqlPathPlus(pattern map[string]any) map[string]any {
+	return map[string]any{"@type": "PathPlus", "plus": pattern}
 }
 
 // woqlNot negates a subquery (WOQL class reference: Not succeeds when its
