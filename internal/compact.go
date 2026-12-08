@@ -59,8 +59,13 @@ type refField struct {
 var eventRefFields = map[string][]refField{
 	"Session": {{"actor", false}, {"project", false}, {"repository", false}, {"parent", false}},
 	"Activity": {{"session", false}, {"part_of", false}, {"mentions", true},
-		{"produced", true}, {"related_to", true}, {"actors", true}},
-	"Knowledge": {{"discovered_in", false}, {"supersedes", false}, {"about", true}},
+		{"produced", true}, {"related_to", true}, {"actors", true},
+		// references (migration 007): external-object artifacts the
+		// activity is about — the closure rides the same event commit.
+		{"references", true}},
+	"Knowledge": {{"discovered_in", false}, {"supersedes", false}, {"about", true},
+		// references (migration 007): the Knowledge→Artifact edges.
+		{"references", true}},
 }
 
 // refDocRefFields maps each REFERENCED-document class to the document
@@ -72,8 +77,12 @@ var refDocRefFields = map[string][]refField{
 	// names (migration 005): the identity history rides the event commit
 	// as ordinary referenced documents — the replay's equality gate covers
 	// the identity record verbatim.
-	"Project":  {{"repositories", true}, {"co_mention", true}, {"names", true}},
-	"Artifact": {{"repository", false}},
+	"Project": {{"repositories", true}, {"co_mention", true}, {"names", true}},
+	"Artifact": {{"repository", false},
+		// Object-graph closure (migration 007): references is a Set,
+		// part_of the single containment edge — a referenced artifact
+		// pulls its own dependencies into the same replay batch.
+		{"references", true}, {"part_of", false}},
 }
 
 // initDocTypes are the classes the init phase owns (they never replay as
@@ -592,7 +601,7 @@ func copyDoc(doc map[string]any) (map[string]any, error) {
 		return nil, err
 	}
 	var out map[string]any
-	if err := json.Unmarshal(b, &out); err != nil {
+	if err := readJSON(b, &out); err != nil {
 		return nil, err
 	}
 	return out, nil

@@ -10,6 +10,11 @@ type Node struct {
 	ID    string `json:"id"`
 	Type  string `json:"type"`
 	Label string `json:"label"`
+	// Kind (migration 007) is the Artifact's namespaced type
+	// discriminator (aws:ec2:instance, ...), projected only for
+	// Artifact nodes that carry one. omitempty keeps every other
+	// node shape byte-identical.
+	Kind string `json:"kind,omitempty"`
 	// Identities materialize on Actor nodes only (migration 006): the
 	// handles with their contexts — the identity display the client
 	// inspector renders. nil on every other node and on identity-less
@@ -91,7 +96,15 @@ func BuildGraph(actors []Actor, projects []Project, sessions []Session, activiti
 		add(c, c.Label())
 	}
 	for _, art := range artifacts {
-		add(art, truncate(art.Locator(), 44))
+		// Label (migration 007): the human display name when set, else
+		// the locator — both truncated to the graph's node-label bound.
+		label := art.Label()
+		if label == "" {
+			label = art.Locator()
+		}
+		g.Nodes = append(g.Nodes, Node{
+			ID: art.ID(), Type: art.Type(), Label: truncate(label, 44), Kind: art.Kind(),
+		})
 	}
 	for _, r := range repositories {
 		add(r, r.Name()) // 8th node kind (Task 18e): label = canonical name

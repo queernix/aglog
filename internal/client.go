@@ -30,6 +30,26 @@ func NewClient(cfg Config) *Client {
 func (c *Client) dbPath() string  { return "/api/db/" + c.cfg.Account + "/" + c.cfg.DB }
 func (c *Client) docPath() string { return "/api/document/" + c.cfg.Account + "/" + c.cfg.DB }
 
+// readJSON decodes exactly one JSON value with UseNumber, so numbers keep
+// their literal form instead of being rounded through float64. The
+// document API's sys:JSON values are arbitrary-precision JSON; a
+// read-modify-write (GetOne → mutate → Replace) must preserve every digit.
+// Trailing non-whitespace is rejected just like json.Unmarshal.
+func readJSON(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			return errors.New("invalid JSON: multiple values")
+		}
+		return err
+	}
+	return nil
+}
+
 // do issues one API call and returns the raw response body and status.
 func (c *Client) do(method, path string, params url.Values, body any) ([]byte, int, error) {
 	u := c.cfg.URL + path
@@ -290,7 +310,7 @@ func (c *Client) ListAt(docType, ref string) ([]map[string]any, error) {
 		return nil, apiErr("list "+docType, status, data)
 	}
 	var docs []map[string]any
-	if err := json.Unmarshal(data, &docs); err != nil {
+	if err := readJSON(data, &docs); err != nil {
 		return nil, fmt.Errorf("decode list %s: %w; body: %s", docType, err, truncate(string(data), 300))
 	}
 	return docs, nil
@@ -316,7 +336,7 @@ func (c *Client) ListAllDocs() ([]map[string]any, error) {
 		return nil, apiErr("list all docs", status, data)
 	}
 	var docs []map[string]any
-	if err := json.Unmarshal(data, &docs); err != nil {
+	if err := readJSON(data, &docs); err != nil {
 		return nil, fmt.Errorf("decode all docs: %w; body: %s", err, truncate(string(data), 300))
 	}
 	return docs, nil
@@ -337,7 +357,7 @@ func (c *Client) GetOneAt(id, ref string) (map[string]any, bool, error) {
 		return nil, false, apiErr("get "+id, status, data)
 	}
 	var docs []map[string]any
-	if err := json.Unmarshal(data, &docs); err != nil {
+	if err := readJSON(data, &docs); err != nil {
 		return nil, false, fmt.Errorf("decode %s: %w; body: %s", id, err, truncate(string(data), 300))
 	}
 	if len(docs) == 0 {
@@ -375,7 +395,7 @@ func (c *Client) ListSchema() ([]map[string]any, error) {
 		return nil, apiErr("list schema", status, data)
 	}
 	var docs []map[string]any
-	if err := json.Unmarshal(data, &docs); err != nil {
+	if err := readJSON(data, &docs); err != nil {
 		return nil, err
 	}
 	return docs, nil
@@ -412,7 +432,7 @@ func (c *Client) woqlPost(path string, query map[string]any) ([]map[string]any, 
 	var resp struct {
 		Bindings []map[string]any `json:"bindings"`
 	}
-	if err := json.Unmarshal(data, &resp); err != nil {
+	if err := readJSON(data, &resp); err != nil {
 		return nil, fmt.Errorf("decode woql response: %w; body: %s", err, truncate(string(data), 300))
 	}
 	return resp.Bindings, nil
@@ -688,7 +708,7 @@ func (c *Client) MigrationDryRun(ops []map[string]any) (MigrationDryRun, error) 
 		SchemaOperations   int              `json:"schema_operations"`
 		Schema             []map[string]any `json:"schema"`
 	}
-	if err := json.Unmarshal(data, &resp); err != nil {
+	if err := readJSON(data, &resp); err != nil {
 		return MigrationDryRun{}, fmt.Errorf("decode migration dry-run: %w; body: %s", err, truncate(string(data), 300))
 	}
 	return MigrationDryRun{InstanceOperations: resp.InstanceOperations,
