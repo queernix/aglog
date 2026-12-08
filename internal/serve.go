@@ -238,6 +238,30 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 		writeJSON(w, buildProjectsList(projects, entries))
 	}))
 
+	mux.HandleFunc("GET /api/v1/knowledge", auth(func(w http.ResponseWriter, r *http.Request) {
+		// All-Projects knowledge read (spec §3.2). Every filter is optional and
+		// pushed into the WOQL query by CollectKnowledge; no parameters means
+		// every knowledge document. The derived project/actors context rides
+		// along so the client can filter/jump without extra fetches.
+		ref, ok := resolveRef(w, r)
+		if !ok {
+			return
+		}
+		items, err := CollectKnowledge(c, KnowledgeOptions{
+			ProjectID: get(r, "project"),
+			ConceptID: get(r, "concept"),
+			ActorID:   get(r, "actor"),
+			Days:      days(r),
+			Query:     get(r, "q"),
+			Ref:       ref,
+		})
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "server_error", err.Error())
+			return
+		}
+		writeJSON(w, items)
+	}))
+
 	mux.HandleFunc("GET /api/v1/timeline", auth(func(w http.ResponseWriter, r *http.Request) {
 		projectID := get(r, "project")
 		if projectID == "" {
