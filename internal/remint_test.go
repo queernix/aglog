@@ -631,6 +631,43 @@ func TestBareAgentGuard(t *testing.T) {
 	}
 }
 
+// TestSessionStartGuardLegacyReborn pins the production incident class
+// (2026-12-10): a session start — the gateway integration's default write —
+// re-minted a bare legacy Actor/hermes on the live graph after the re-mint
+// had removed it. TestBareAgentGuardSessionAndLogPaths already drives a
+// session start through the guard; this pin adds the incident-class
+// assertions on that surface: the refusal names the qualified agent with
+// the guard phrasing ("would recreate legacy"), no bare actor is minted,
+// and the refusal writes zero commits.
+func TestSessionStartGuardLegacyReborn(t *testing.T) {
+	setupCmdDB(t)
+	c := NewClient(LoadConfig())
+	docs := []map[string]any{
+		{"@type": "Actor", "@id": "Actor/alice", "name": "Alice", "actor_type": "human"},
+		{"@type": "Actor", "@id": "Actor/alice/hermes", "name": "hermes", "actor_type": "agent",
+			"operated_by": "Actor/alice"},
+	}
+	if _, err := c.Post(docs, "tester", "seed owner + qualified agent", false); err != nil {
+		t.Fatal(err)
+	}
+	before := len(commitLog(t, c))
+
+	err := CmdSession([]string{"start", "--actor", "hermes", "--project", "Guard Probe"})
+	if err == nil {
+		t.Fatal("session start must be refused for a bare legacy agent name")
+	}
+	if !strings.Contains(err.Error(), "would recreate legacy") ||
+		!strings.Contains(err.Error(), "Actor/alice/hermes") {
+		t.Fatalf("session start must surface the bare-agent guard error, got %v", err)
+	}
+	if _, found, _ := c.GetOne("Actor/hermes"); found {
+		t.Fatal("session start minted the legacy actor")
+	}
+	if got := len(commitLog(t, c)); got != before {
+		t.Fatalf("refused session start wrote a commit: %d -> %d", before, got)
+	}
+}
+
 func TestBareAgentGuardOnlyQualifiedAgentsTrigger(t *testing.T) {
 	t.Run("no qualified agents keeps legacy creation", func(t *testing.T) {
 		setupCmdDB(t)
