@@ -16,7 +16,6 @@ daemon rebuild + install from merged main first (the installed binary predates t
 ## Next
 
 - **Spec §6/§7 client-contamination split** — unblocked by the 008 merge: `spec/desktop-app.md` §6/§6.1–§6.5 (including the M1–M4 client milestones and the macOS code standards) and §7 (future platform conformance) describe client behavior, not backend contract; extract them to the client side so the backend spec is contract-only.
-- Small fixes: `spec/desktop-app.md:264` "sorts after" wording nit (backwards in a newest-first list; the §3.2 write-surfaces table rows sit at :168–170); `actor.go` error strings advertise a `--kind note` the `log` verb rejects; `spec/desktop-app.md:14` and the §9 references at `:573` cite "the aglog implementation plan" — a workspace file invisible outside the repo; point at repo docs.
 
 ## Queued
 
