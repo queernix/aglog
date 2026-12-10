@@ -38,6 +38,10 @@ type RemintResult struct {
 	IdentityEntries int    `json:"identity_entries"`
 	StateFile       bool   `json:"state_file"`
 	DryRun          bool   `json:"dry_run"`
+	// Repair reports the rebirth repair mode (both ids exist and the
+	// target is the owner-qualified same-slug agent): re-point + delete
+	// instead of a collision refusal.
+	Repair bool `json:"repair"`
 }
 
 type remintIDPlan struct {
@@ -115,11 +119,30 @@ func RemintActor(c *Client, in RemintInput) (RemintResult, error) {
 				plan.from, source.OperatedBy(), plan.ownerID)
 		}
 	}
+	// Repair mode (the 2026-12-10 rebirth incident class): both ids
+	// exist. parseRemintIDs has already guaranteed the target is the
+	// owner-qualified same-slug form, and the checks above confirmed a
+	// non-human source with compatible tenancy. The repair opens ONLY
+	// when the existing target is the same actor type under the owner
+	// implied by --to (an empty operated_by is filled); any other
+	// both-exist shape is a genuine identity collision and still refuses.
+	repair := false
 	if sourceFound && targetFound {
-		return res, fmt.Errorf(
-			"re-mint target collision: %s and %s both exist (refusing to merge or overwrite)",
-			plan.from, plan.to)
+		target := parseActor(targetDoc)
+		switch {
+		case target.ActorType() != source.ActorType():
+			return res, fmt.Errorf(
+				"re-mint target collision: %s exists as actor_type %s while source %s is %s (refusing to merge or overwrite)",
+				plan.to, target.ActorType(), plan.from, source.ActorType())
+		case target.OperatedBy() == "" || target.OperatedBy() == plan.ownerID:
+			repair = true
+		default:
+			return res, fmt.Errorf(
+				"re-mint target collision: %s is operated by %s, not the owner %s implied by --to (refusing to merge or overwrite)",
+				plan.to, target.OperatedBy(), plan.ownerID)
+		}
 	}
+	res.Repair = repair
 	if !sourceFound && !targetFound {
 		return res, sentinelErrorf(ErrNotFound,
 			"re-mint source %s and target %s are both absent", plan.from, plan.to)
@@ -239,7 +262,7 @@ func RemintActor(c *Client, in RemintInput) (RemintResult, error) {
 	}
 
 	mutations := make([]map[string]any, 0, 8)
-	if sourceFound {
+	if sourceFound && !repair {
 		// Target creation: preserve the source's actor_type, name,
 		// description and instance_of, then attach the human owner and
 		// the re-keyed identity entries. The target gets its own
@@ -251,6 +274,19 @@ func RemintActor(c *Client, in RemintInput) (RemintResult, error) {
 				identityEntryAdds(plan.to, entry.Handle(), entry.Context())...)
 		}
 		mutations = append(mutations, woqlAnd(targetAdds...))
+	} else if repair {
+		// Repair: the existing target keeps its own identity (the
+		// creation branch never runs); only the reborn source's identity
+		// entries re-key to it — the deterministic target-shaped ids
+		// upsert, so a target that already carries them dedupes.
+		entryAdds := make([]map[string]any, 0, 2*len(sourceEntries))
+		for _, entry := range sourceEntries {
+			entryAdds = append(entryAdds,
+				identityEntryAdds(plan.to, entry.Handle(), entry.Context())...)
+		}
+		if len(entryAdds) > 0 {
+			mutations = append(mutations, woqlAnd(entryAdds...))
+		}
 	}
 	if res.Sessions > 0 {
 		sv := woqlNodeVar("RS")
@@ -289,6 +325,12 @@ func RemintActor(c *Client, in RemintInput) (RemintResult, error) {
 			mutations = append(mutations, remintDeleteSubject(entry.ID(), "RI"))
 		}
 		mutations = append(mutations, remintDeleteSubject(plan.from, "RD"))
+		// Repair against a qualified target with an empty operated_by:
+		// the one target field the repair may write.
+		if repair && targetNeedsOwner {
+			mutations = append(mutations,
+				woqlAddTriple(plan.to, "operated_by", woqlValueNode(plan.ownerID)))
+		}
 	} else if targetNeedsOwner {
 		mutations = append(mutations,
 			woqlAddTriple(plan.to, "operated_by", woqlValueNode(plan.ownerID)))
@@ -296,7 +338,17 @@ func RemintActor(c *Client, in RemintInput) (RemintResult, error) {
 
 	if len(mutations) > 0 {
 		guards := make([]map[string]any, 0, 2)
-		if sourceFound {
+		if sourceFound && repair {
+			// Repair: both endpoints must still exist when the
+			// transaction lands; either concurrent change aborts the
+			// whole write.
+			guards = append(guards,
+				woqlTriple(woqlNodeConst(plan.from), woqlNodeConst("rdf:type"),
+					woqlValueNode("@schema:Actor")),
+				woqlTriple(woqlNodeConst(plan.to), woqlNodeConst("rdf:type"),
+					woqlValueNode("@schema:Actor")),
+			)
+		} else if sourceFound {
 			// The source must still exist and the target must still be
 			// absent when the transaction lands; either concurrent change
 			// aborts the whole write instead of merging/overwriting.
@@ -457,11 +509,12 @@ func actorRemintCmd(args []string) error {
 		StateFile            bool   `json:"state_file"`
 		StateFileWouldChange *bool  `json:"state_file_would_change,omitempty"`
 		DryRun               bool   `json:"dry_run"`
+		Repair               bool   `json:"repair"`
 	}{
 		From: res.From, To: res.To, Sessions: res.Sessions,
 		Activities: res.Activities, Actors: res.Actors,
 		IdentityEntries: res.IdentityEntries, StateFile: res.StateFile,
-		DryRun: res.DryRun,
+		DryRun: res.DryRun, Repair: res.Repair,
 	}
 	if res.DryRun {
 		would := res.StateFile

@@ -72,7 +72,16 @@ Usage:
   aglog actor remint --from Actor/<slug>
                                                  --to Actor/<owner-slug>/<agent-slug>
                                                  [--dry-run]  re-mint one agent
-                                                 actor to the owner-qualified id;
+                                                 actor to the owner-qualified id
+                                                 (a re-run with the target
+                                                 already existing as the
+                                                 same-slug actor of the same
+                                                 type under the same owner
+                                                 repairs a reborn bare
+                                                 actor: re-point + delete,
+                                                 target untouched except
+                                                 filling an empty
+                                                 operated_by);
                                                  external references and old
                                                  commit-pinned reads retain the
                                                  old id (MCP tool: aglog_actor_remint)

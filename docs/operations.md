@@ -402,6 +402,16 @@ operational statements.
    0 and silently re-adds the retired `Agent` class, corrupting the schema/
    data agreement — the version-skew guard only catches the forward
    direction. Reverse-skew damage is the reason rule 1 exists.
+4. **Restart the gateway (and any long-lived `aglog mcp` client) after
+   `make install`.** A swapped on-disk binary does not reach processes
+   already running: a stale MCP server keeps the OLD code until re-spawned
+   and writes pre-upgrade semantics against the migrated DB. Proven
+   2026-12-10: a pre-008 `aglog mcp` process (spawned before the 008
+   install) re-created a re-minted bare legacy actor via session start,
+   silently bypassing the bare-agent guard that only exists in the new
+   binary; the gateway restart that followed the upgrade is what cured it.
+   Check process age against install time with
+   `ps -axo lstart=,command= | grep 'aglog mcp'`.
 
 ### 6.4 Pre-migration discipline (any schema change to the live DB)
 
