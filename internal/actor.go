@@ -179,7 +179,7 @@ func resolveOwnerID(c *Client, ownerName string) (string, error) {
 		return "", err
 	}
 	if ownerID == "" {
-		return "", fmt.Errorf("owner %q not found (tenancy never implicitly mints a human — create it first: aglog log --kind note --summary <summary> --actor %s:human)",
+		return "", fmt.Errorf("owner %q not found (tenancy never implicitly mints a human — create it first: aglog log --kind decide --summary <summary> --actor %s:human)",
 			ownerName, ownerName)
 	}
 	if err := ownerMustBeHuman(c, ownerID, ownerName); err != nil {
@@ -386,7 +386,7 @@ func actorIdentityCmd(args []string) error {
 		return err
 	}
 	if actorID == "" {
-		return fmt.Errorf("actor %q not found (identity handles attach to an existing actor — create it first: aglog log --kind note --summary <summary> --actor %s:%s)",
+		return fmt.Errorf("actor %q not found (identity handles attach to an existing actor — create it first: aglog log --kind decide --summary <summary> --actor %s:%s)",
 			name, name, allowedActorTypes())
 	}
 	entryID := IdentityEntryID(actorID, h, ctx)

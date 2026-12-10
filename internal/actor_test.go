@@ -618,3 +618,26 @@ func TestServeGraphActorIdentity(t *testing.T) {
 	}
 	_ = c
 }
+
+// The recovery hints in actor.go's not-found errors must name a log kind the
+// verb accepts — `--kind note` was rejected by the --kind whitelist (the seed
+// idiom for minting an actor via their first attributed activity is
+// `--kind decide`, as TestActorAdoptCommand uses). Both sites share the same
+// hint text: the identity-attach refusal and resolveOwnerID's missing-owner
+// refusal on owned-agent declarations (the remint path has its own hint-less
+// validation message).
+func TestActorRecoveryHintsNameAllowedKind(t *testing.T) {
+	setupCmdDB(t)
+	err := actorIdentityCmd([]string{"--actor", "ghost", "--handle", "gh"})
+	if err == nil || !strings.Contains(err.Error(), "ghost") {
+		t.Fatalf("missing actor must be refused, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "--kind decide") {
+		t.Fatalf("identity recovery hint must name a log kind the verb accepts (--kind decide), got %v", err)
+	}
+	c := NewClient(LoadConfig())
+	if _, err := resolveOwnerID(c, "ghost"); err == nil ||
+		!strings.Contains(err.Error(), "--kind decide") {
+		t.Fatalf("owner recovery hint must name a log kind the verb accepts (--kind decide), got %v", err)
+	}
+}
