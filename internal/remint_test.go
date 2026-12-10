@@ -224,11 +224,17 @@ func TestRemintActorTargetCollisionWritesNothing(t *testing.T) {
 	setupCmdDB(t)
 	c := NewClient(LoadConfig())
 	seed := seedRemintGraph(t, c)
-	targetDoc := map[string]any{
-		"@type": "Actor", "@id": seed.Target, "name": "already here", "actor_type": "agent",
-		"operated_by": seed.Owner,
+	// A collision the repair mode must not absorb: the target exists but
+	// is operated by a DIFFERENT human than the owner implied by --to, so
+	// the two actors are distinct identities. Refusing is the only safe
+	// move; the same-slug same-owner rebirth class repairs instead
+	// (TestRemintActorRepairMode).
+	targetDocs := []map[string]any{
+		{"@type": "Actor", "@id": "Actor/other", "name": "Other", "actor_type": "human"},
+		{"@type": "Actor", "@id": seed.Target, "name": "already here", "actor_type": "agent",
+			"operated_by": "Actor/other"},
 	}
-	if _, err := c.Post([]map[string]any{targetDoc}, "tester", "target collision", false); err != nil {
+	if _, err := c.Post(targetDocs, "tester", "target collision", false); err != nil {
 		t.Fatal(err)
 	}
 	beforeCommits := len(commitLog(t, c))
@@ -251,6 +257,195 @@ func TestRemintActorTargetCollisionWritesNothing(t *testing.T) {
 	afterState, _ := os.ReadFile(StateFile)
 	if string(afterState) != string(beforeState) {
 		t.Fatal("collision rewrote state")
+	}
+}
+
+// TestRemintActorRepairMode pins the rebirth repair (2026-12-10 incident
+// class): a stale pre-008 process re-created the bare legacy actor via
+// session start AFTER the owner-qualified agent already existed. When both
+// ids exist and the existing target is the owner-qualified same-slug agent
+// under the target's own owner (the id shape is guaranteed by
+// parseRemintIDs), remint repairs instead of refusing: sessions,
+// activities, children and identity entries re-point/re-key exactly like a
+// fresh re-mint, the reborn source is deleted, and the target keeps its
+// own identity (name/description/instance_of/operated_by untouched; an
+// empty operated_by is filled). Any other both-exist shape still refuses
+// as a collision (the updated collision fixtures above and the
+// narrow-refusal test below).
+func TestRemintActorRepairMode(t *testing.T) {
+	setupCmdDB(t)
+	c := NewClient(LoadConfig())
+	seed := seedRemintGraph(t, c)
+	// The qualified agent already exists. It is seeded WITHOUT identity
+	// entries so the seed's "glm" handle resolves uniquely to the reborn
+	// source (a real post-re-mint target already carries the re-keyed
+	// entries; the repair's identityEntryAdds upsert onto those
+	// deterministic ids, so the re-key is a no-op there). The repair
+	// re-keys the source's entries to the target below.
+	wantEntries := []string{
+		IdentityEntryID(seed.Target, "glm", "model"),
+		IdentityEntryID(seed.Target, "hermes-bot", "github"),
+	}
+	if _, err := c.Post([]map[string]any{
+		{"@type": "Actor", "@id": seed.Target, "name": "hermes", "actor_type": "agent",
+			"operated_by": seed.Owner, "instance_of": seed.Harness},
+	}, "tester", "qualified target exists", false); err != nil {
+		t.Fatal(err)
+	}
+	beforeCommits := len(commitLog(t, c))
+
+	res, err := RemintActor(c, RemintInput{From: seed.Source, To: seed.Target})
+	if err != nil {
+		t.Fatalf("rebirth repair must succeed, got %v", err)
+	}
+	if !res.Repair {
+		t.Fatalf("repair must be reported: %+v", res)
+	}
+	if res.Sessions != 1 || res.Activities != 1 || res.Actors != 1 ||
+		res.IdentityEntries != 2 || !res.StateFile {
+		t.Fatalf("repair rewrite counts: %+v", res)
+	}
+	if got := len(commitLog(t, c)); got != beforeCommits+1 {
+		t.Fatalf("repair must be one commit: %d -> %d", beforeCommits, got)
+	}
+	if _, found, _ := c.GetOne(seed.Source); found {
+		t.Fatal("repair must delete the reborn source")
+	}
+	target, found, _ := c.GetOne(seed.Target)
+	if !found || str(target, "name") != "hermes" ||
+		str(target, "instance_of") != seed.Harness ||
+		str(target, "operated_by") != seed.Owner {
+		t.Fatalf("repair must leave the target identity untouched: %v", target)
+	}
+	if got := remintIDs(idList(target, "identities")); !reflect.DeepEqual(got, remintIDs(wantEntries)) {
+		t.Fatalf("target identities = %v, want %v", got, wantEntries)
+	}
+	for _, oldID := range seed.IdentityIDs {
+		if _, found, _ := c.GetOne(oldID); found {
+			t.Fatalf("reborn source entry %s must be deleted", oldID)
+		}
+	}
+	sdoc, _, _ := c.GetOne(seed.Session)
+	if str(sdoc, "actor") != seed.Target {
+		t.Fatalf("session must re-point to the target: %v", sdoc)
+	}
+	adoc, _, _ := c.GetOne(seed.Activity)
+	if got := remintIDs(idList(adoc, "actors")); !reflect.DeepEqual(got, remintIDs([]string{seed.Target, seed.Child})) {
+		t.Fatalf("activity actors = %v, want [target child]", got)
+	}
+	cdoc, _, _ := c.GetOne(seed.Child)
+	if str(cdoc, "operated_by") != seed.Owner {
+		t.Fatalf("child must re-home to the human owner: %v", cdoc)
+	}
+	if st := remintState(t); st.Actor != seed.Target || st.SessionID != seed.Session ||
+		st.Project != "Remint Project" || st.ProjectID != "Project/remint-project" {
+		t.Fatalf("state rewrite must preserve every other field: %+v", st)
+	}
+
+	// Idempotent re-run: the source is gone, the target exists — the
+	// documented no-op, and never a repair.
+	again, err := RemintActor(c, RemintInput{From: seed.Source, To: seed.Target})
+	if err != nil {
+		t.Fatalf("re-run after repair: %v", err)
+	}
+	if again.Sessions != 0 || again.Activities != 0 || again.Actors != 0 ||
+		again.IdentityEntries != 0 || again.StateFile || again.Repair {
+		t.Fatalf("re-run after repair must report no changes: %+v", again)
+	}
+}
+
+// TestRemintActorRepairModeEmptyOwner fills the one target field a repair
+// may write: a reborn-source repair against a qualified target whose
+// operated_by is empty sets it to the owner implied by --to.
+func TestRemintActorRepairModeEmptyOwner(t *testing.T) {
+	setupCmdDB(t)
+	c := NewClient(LoadConfig())
+	seed := seedRemintGraph(t, c)
+	if _, err := c.Post([]map[string]any{
+		{"@type": "Actor", "@id": seed.Target, "name": "hermes", "actor_type": "agent"},
+	}, "tester", "qualified target without owner", false); err != nil {
+		t.Fatal(err)
+	}
+	res, err := RemintActor(c, RemintInput{From: seed.Source, To: seed.Target})
+	if err != nil || !res.Repair {
+		t.Fatalf("repair with empty target owner: res=%+v err=%v", res, err)
+	}
+	target, _, _ := c.GetOne(seed.Target)
+	if str(target, "operated_by") != seed.Owner {
+		t.Fatalf("repair must fill the empty operated_by: %v", target)
+	}
+}
+
+// TestRemintActorRepairModeDryRun pins the dry-run half of the repair: the
+// plan (repair flag + rewrite counts) is reported with zero writes.
+func TestRemintActorRepairModeDryRun(t *testing.T) {
+	setupCmdDB(t)
+	c := NewClient(LoadConfig())
+	seed := seedRemintGraph(t, c)
+	if _, err := c.Post([]map[string]any{
+		{"@type": "Actor", "@id": seed.Target, "name": "hermes", "actor_type": "agent",
+			"operated_by": seed.Owner, "instance_of": seed.Harness},
+	}, "tester", "qualified target exists", false); err != nil {
+		t.Fatal(err)
+	}
+	beforeCommits := len(commitLog(t, c))
+	beforeState, _ := os.ReadFile(StateFile)
+
+	res, err := RemintActor(c, RemintInput{From: seed.Source, To: seed.Target, DryRun: true})
+	if err != nil {
+		t.Fatalf("dry-run repair must plan, got %v", err)
+	}
+	if !res.Repair || !res.DryRun || res.Sessions != 1 || res.Activities != 1 ||
+		res.Actors != 1 || res.IdentityEntries != 2 || !res.StateFile {
+		t.Fatalf("dry-run must report the repair plan: %+v", res)
+	}
+	if _, found, _ := c.GetOne(seed.Source); !found {
+		t.Fatal("dry-run repair deleted the source")
+	}
+	if got := len(commitLog(t, c)); got != beforeCommits {
+		t.Fatalf("dry-run repair wrote a commit: %d -> %d", beforeCommits, got)
+	}
+	afterState, _ := os.ReadFile(StateFile)
+	if string(afterState) != string(beforeState) {
+		t.Fatal("dry-run repair rewrote state")
+	}
+}
+
+// TestRemintActorRepairModeNarrowRefusals pins that the repair opens ONLY
+// for the rebirth class: an existing target whose actor_type differs from
+// the source's is a collision the repair must not absorb.
+func TestRemintActorRepairModeNarrowRefusals(t *testing.T) {
+	for name, tt := range map[string]struct{ targetType string }{
+		"human target":      {"human"},
+		"automation target": {"automation"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupCmdDB(t)
+			c := NewClient(LoadConfig())
+			seed := seedRemintGraph(t, c)
+			if _, err := c.Post([]map[string]any{
+				{"@type": "Actor", "@id": seed.Target, "name": "already here",
+					"actor_type": tt.targetType},
+			}, "tester", "type-mismatched target", false); err != nil {
+				t.Fatal(err)
+			}
+			beforeCommits := len(commitLog(t, c))
+
+			_, err := RemintActor(c, RemintInput{From: seed.Source, To: seed.Target})
+			if err == nil || !strings.Contains(strings.ToLower(err.Error()), "collision") {
+				t.Fatalf("type-mismatched target must be refused as a collision, got %v", err)
+			}
+			if got := len(commitLog(t, c)); got != beforeCommits {
+				t.Fatalf("refusal wrote a commit: %d -> %d", beforeCommits, got)
+			}
+			if _, found, _ := c.GetOne(seed.Source); !found {
+				t.Fatal("refusal deleted the source")
+			}
+			after, _, _ := c.GetOne(seed.Target)
+			if str(after, "name") != "already here" {
+				t.Fatalf("refusal overwrote the target: %v", after)
+			}
+		})
 	}
 }
 
@@ -1154,8 +1349,9 @@ func TestRemintActorDryRunRefusals(t *testing.T) {
 		c := NewClient(LoadConfig())
 		seed := seedRemintGraph(t, c)
 		if _, err := c.Post([]map[string]any{
+			{"@type": "Actor", "@id": "Actor/other", "name": "Other", "actor_type": "human"},
 			{"@type": "Actor", "@id": seed.Target, "name": "already here", "actor_type": "agent",
-				"operated_by": seed.Owner},
+				"operated_by": "Actor/other"},
 		}, "tester", "target collision", false); err != nil {
 			t.Fatal(err)
 		}
