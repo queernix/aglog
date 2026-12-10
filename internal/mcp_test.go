@@ -1782,7 +1782,7 @@ func TestMCPUsageCLIMCPStoredDocumentEquality(t *testing.T) {
 // TestMCPActorRemintSchema is the schema-dump gate for aglog_actor_remint
 // (M008-AC-7): from/to/dry_run are declared, from/to are required, the
 // schema stays additionalProperties:false, and the description explains
-// the collision, idempotency and external-pin behavior.
+// the collision, rebirth repair, idempotency and external-pin behavior.
 func TestMCPActorRemintSchema(t *testing.T) {
 	cs := newMCPSession(t)
 	schema, desc := mcpToolSchema(t, cs, "aglog_actor_remint")
@@ -1800,7 +1800,7 @@ func TestMCPActorRemintSchema(t *testing.T) {
 	if strings.Join(required, ",") != "from,to" {
 		t.Errorf("aglog_actor_remint required = %v, want [from to]", required)
 	}
-	for _, want := range []string{"collision", "idempotent", "External references", "dry_run"} {
+	for _, want := range []string{"collision", "repair", "idempotent", "External references", "dry_run"} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("aglog_actor_remint description must mention %q: %q", want, desc)
 		}
@@ -1809,13 +1809,14 @@ func TestMCPActorRemintSchema(t *testing.T) {
 
 // remintStructuredShape pins the review note: the MCP structured output is
 // the DOMAIN RemintResult exactly — from/to/sessions/activities/actors/
-// identity_entries/state_file/dry_run — and never the CLI-only
+// identity_entries/state_file/dry_run/repair — and never the CLI-only
 // state_file_would_change field, so CLI and MCP results stay comparable.
 func remintStructuredShape(t *testing.T, structured map[string]any) {
 	t.Helper()
 	want := map[string]bool{
 		"from": false, "to": false, "sessions": false, "activities": false,
 		"actors": false, "identity_entries": false, "state_file": false, "dry_run": false,
+		"repair": false,
 	}
 	for k := range structured {
 		if _, ok := want[k]; !ok {
@@ -1925,11 +1926,13 @@ func TestMCPActorRemintRefusals(t *testing.T) {
 	seed := seedRemintGraph(t, c)
 	cs := newMCPSession(t)
 
-	// Target collision: refused, zero writes (no commit, source intact,
-	// target untouched, state file untouched).
+	// Target collision the repair must not absorb (a DIFFERENT human
+	// operates the existing target): refused, zero writes (no commit,
+	// source intact, target untouched, state file untouched).
 	if _, err := c.Post([]map[string]any{
+		{"@type": "Actor", "@id": "Actor/other", "name": "Other", "actor_type": "human"},
 		{"@type": "Actor", "@id": seed.Target, "name": "already here", "actor_type": "agent",
-			"operated_by": seed.Owner},
+			"operated_by": "Actor/other"},
 	}, "tester", "target collision", false); err != nil {
 		t.Fatal(err)
 	}
@@ -1951,6 +1954,30 @@ func TestMCPActorRemintRefusals(t *testing.T) {
 	afterState, _ := os.ReadFile(StateFile)
 	if string(afterState) != string(beforeState) {
 		t.Fatal("collision rewrote state")
+	}
+
+	// Rebirth repair through the MCP tool: the same call against an
+	// existing same-owner same-slug target repairs instead of refusing
+	// (MCP parity with TestRemintActorRepairMode).
+	if err := c.Replace(map[string]any{
+		"@type": "Actor", "@id": seed.Target, "name": "hermes", "actor_type": "agent",
+		"operated_by": seed.Owner, "instance_of": seed.Harness,
+	}, "tester", "re-target to the real owner"); err != nil {
+		t.Fatal(err)
+	}
+	res := mcpCall(t, cs, "aglog_actor_remint", map[string]any{
+		"from": seed.Source, "to": seed.Target,
+	})
+	structured := mcpStructuredMap(t, res)
+	remintStructuredShape(t, structured)
+	if structured["repair"] != true {
+		t.Fatalf("MCP rebirth repair must report repair:true: %v", structured)
+	}
+	if structured["sessions"] != json.Number("1") || structured["activities"] != json.Number("1") {
+		t.Fatalf("MCP rebirth repair rewrite counts: %v", structured)
+	}
+	if _, found, _ := c.GetOne(seed.Source); found {
+		t.Fatal("MCP rebirth repair must delete the source")
 	}
 
 	// Malformed id shapes are refused by the shared domain validation.
@@ -2005,7 +2032,7 @@ func TestMCPSessionSchema008(t *testing.T) {
 	if typ, hasType := rl["type"]; !hasType || typ != "string" {
 		t.Errorf("session reasoning_level must be a plain string, got type %v", typ)
 	}
-	for _, want := range []string{"harness", "reasoning_level", "ModelUsage", "legacy"} {
+	for _, want := range []string{"harness", "reasoning_level", "ModelUsage", "legacy", "owner-qualified"} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("aglog_session description must mention %q: %q", want, desc)
 		}
