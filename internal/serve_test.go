@@ -2,6 +2,7 @@ package internal
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1425,4 +1426,177 @@ func TestServeProjectsNamesHistory(t *testing.T) {
 		t.Fatalf("the entry must carry the validity interval: %v", entry)
 	}
 	_ = c
+}
+
+// shortSocketDir returns a short-lived directory under /tmp. macOS caps
+// unix socket paths at 104 bytes and t.TempDir() paths exceed that.
+func shortSocketDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "aglog-uds-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func unixTestClient(path string) *http.Client {
+	return &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", path)
+			},
+		},
+	}
+}
+
+func serveOnListener(t *testing.T, ln net.Listener, body string) *http.Server {
+	t.Helper()
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, body)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return srv
+}
+
+func TestListenUnixServesAndCleansUp(t *testing.T) {
+	dir := filepath.Join(shortSocketDir(t), "nested")
+	path := filepath.Join(dir, "aglog.sock")
+	ln, err := listenUnix(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("socket dir must be 0700: %v %v", fi, err)
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("socket must be 0600: %v %v", fi, err)
+	}
+	srv := serveOnListener(t, ln, "ok")
+	resp, err := unixTestClient(path).Get("http://unix/api/v1/meta")
+	if err != nil {
+		t.Fatalf("GET over unix socket: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "ok" {
+		t.Fatalf("unexpected response: %d %q", resp.StatusCode, body)
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("socket file must be removed on close, stat err = %v", err)
+	}
+}
+
+func TestListenUnixReplacesStaleSocket(t *testing.T) {
+	path := filepath.Join(shortSocketDir(t), "aglog.sock")
+	stale, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a killed server: close without unlinking the socket file.
+	stale.(*net.UnixListener).SetUnlinkOnClose(false)
+	if err := stale.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("fixture: stale socket missing: %v", err)
+	}
+	ln, err := listenUnix(path)
+	if err != nil {
+		t.Fatalf("stale socket must be replaced: %v", err)
+	}
+	ln.Close()
+}
+
+func TestListenUnixRefusesLiveSocket(t *testing.T) {
+	path := filepath.Join(shortSocketDir(t), "aglog.sock")
+	ln, err := listenUnix(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if _, err := listenUnix(path); err == nil || !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("a live socket must be refused, got %v", err)
+	}
+}
+
+func TestListenUnixRefusesNonSocketFile(t *testing.T) {
+	path := filepath.Join(shortSocketDir(t), "aglog.sock")
+	if err := os.WriteFile(path, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listenUnix(path); err == nil || !strings.Contains(err.Error(), "non-socket") {
+		t.Fatalf("a non-socket file must be refused, got %v", err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "keep" {
+		t.Fatal("the non-socket file must not be removed")
+	}
+}
+
+func TestListenUnixRejectsLongPath(t *testing.T) {
+	path := filepath.Join(shortSocketDir(t), strings.Repeat("a", 110))
+	if _, err := listenUnix(path); err == nil || !strings.Contains(err.Error(), "too long") {
+		t.Fatalf("an over-long socket path must be rejected clearly, got %v", err)
+	}
+}
+
+func TestListenUnixRefusesUnreachableSocketWithoutRemoving(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses socket file permissions")
+	}
+	path := filepath.Join(shortSocketDir(t), "aglog.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	if err := ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Mode 0000 makes connect fail with EACCES, not ECONNREFUSED. The
+	// safety branch must refuse without unlinking.
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := listenUnix(path); err == nil || !strings.Contains(err.Error(), "cannot determine whether") {
+		t.Fatalf("an undialable socket must be refused, not unlinked: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the undialable socket must not be removed: %v", err)
+	}
+}
+
+func TestServeListenerUnixSocket(t *testing.T) {
+	path := filepath.Join(shortSocketDir(t), "aglog.sock")
+	ln, endpoint, err := serveListener(0, false, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if endpoint != "unix://"+path {
+		t.Fatalf("unix endpoint must be unix://PATH, got %q", endpoint)
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("socket must be 0600: %v %v", fi, err)
+	}
+}
+
+func TestServeListenerTransports(t *testing.T) {
+	if _, _, err := serveListener(8787, true, filepath.Join(shortSocketDir(t), "x.sock")); err == nil ||
+		!strings.Contains(err.Error(), "mutually exclusive") {
+		t.Fatalf("--port with --unix-socket must be rejected, got %v", err)
+	}
+	ln, endpoint, err := serveListener(0, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if !strings.HasPrefix(endpoint, "http://127.0.0.1:") {
+		t.Fatalf("default transport must be loopback TCP, got %q", endpoint)
+	}
 }
