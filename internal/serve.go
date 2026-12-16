@@ -6,10 +6,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -391,23 +395,120 @@ func BuildMux(c *Client, token string) *http.ServeMux {
 	return mux
 }
 
-// CmdServe runs the Desktop API server on localhost.
+// unixListener removes its socket file on Close so a clean stop never
+// leaves a stale socket behind. A killed process still leaves one; the
+// startup path in listenUnix handles that case.
+type unixListener struct {
+	net.Listener
+	path string
+}
+
+func (l *unixListener) Close() error {
+	err := l.Listener.Close()
+	_ = os.Remove(l.path)
+	return err
+}
+
+// listenUnix creates a per-user unix-domain listener at path: the socket
+// is 0600, and parent directories it creates are 0700 (a pre-existing
+// directory keeps its mode). A stale socket from a dead server is
+// replaced; a live one is refused rather than unlinked out from under its
+// owner; a non-socket file at path is never removed.
+func listenUnix(path string) (net.Listener, error) {
+	// sun_path is 104 bytes on macOS/BSD (108 on Linux); reject longer
+	// paths with a clear message instead of a bare "bind: invalid
+	// argument". 104 is the portable ceiling.
+	if len(path) >= 104 {
+		return nil, fmt.Errorf("unix socket path too long (%d bytes; max 103): %s", len(path), path)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	if fi, err := os.Lstat(path); err == nil {
+		if fi.Mode()&os.ModeSocket == 0 {
+			return nil, fmt.Errorf("refusing to replace non-socket file %s", path)
+		}
+		conn, derr := net.DialTimeout("unix", path, 500*time.Millisecond)
+		if derr == nil {
+			conn.Close()
+			return nil, fmt.Errorf("unix socket %s is already in use", path)
+		}
+		// Only a refused connection proves the socket is stale. A
+		// timeout or permission error means we cannot tell, and
+		// unlinking a live socket would strand its owner.
+		if !errors.Is(derr, syscall.ECONNREFUSED) {
+			return nil, fmt.Errorf("cannot determine whether unix socket %s is live: %w", path, derr)
+		}
+		if err := os.Remove(path); err != nil {
+			return nil, err
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	// The socket file's mode is umask-dependent; pin it. The 0700 parent
+	// directory is the real boundary, but 0600 keeps the socket itself
+	// from being world-writable under a permissive umask.
+	if err := os.Chmod(path, 0o600); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	return &unixListener{Listener: ln, path: path}, nil
+}
+
+// serveListener picks the configured transport: a unix-domain socket when
+// --unix-socket is set, else loopback TCP. --port must not be set
+// explicitly alongside --unix-socket (silently ignoring it would hide a
+// misconfigured supervisor). The returned endpoint is operator-facing.
+func serveListener(port int, portSet bool, unixSocket string) (net.Listener, string, error) {
+	if unixSocket != "" {
+		if portSet {
+			return nil, "", errors.New("--port and --unix-socket are mutually exclusive")
+		}
+		ln, err := listenUnix(unixSocket)
+		if err != nil {
+			return nil, "", err
+		}
+		return ln, "unix://" + unixSocket, nil
+	}
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, "", err
+	}
+	return ln, "http://" + addr, nil
+}
+
+// CmdServe runs the Desktop API server on loopback TCP or a unix socket.
 func CmdServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	port := fs.Int("port", 8787, "listen port")
 	token := fs.String("token", "", "require Authorization: Bearer TOKEN")
+	unixSocket := fs.String("unix-socket", "", "listen on unix domain socket PATH instead of loopback TCP")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	portSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "port" {
+			portSet = true
+		}
+	})
 	c := NewClient(LoadConfig())
-	addr := fmt.Sprintf("127.0.0.1:%d", *port)
-	fmt.Printf("aglog serve: http://%s\n", addr)
+	ln, endpoint, err := serveListener(*port, portSet, *unixSocket)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("aglog serve: %s\n", endpoint)
 	// Explicit timeouts: a desktop-local CLI server, but still not willing
 	// to let a stuck peer hold a connection open forever. No
 	// graceful-shutdown signal handling — serve is a foreground tool; Ctrl-C
-	// is the shutdown.
+	// is the shutdown. (unixListener removes its socket on a clean Close;
+	// a killed process's stale socket is replaced at the next start.)
 	srv := &http.Server{
-		Addr:              addr,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		// WriteTimeout bounds the WHOLE handler + response write. Raised
@@ -422,5 +523,5 @@ func CmdServe(args []string) error {
 		IdleTimeout:  60 * time.Second,
 		Handler:      BuildMux(c, *token),
 	}
-	return srv.ListenAndServe()
+	return srv.Serve(ln)
 }

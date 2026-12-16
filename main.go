@@ -95,7 +95,9 @@ Usage:
   aglog review [--days N]
   aglog workstream [--project P] [--days N]
   aglog graph [--days N]
-  aglog serve [--port 8787] [--token SECRET]
+  aglog serve [--port 8787] [--token SECRET] [--unix-socket PATH]
+                                                  unix socket replaces
+                                                  loopback TCP (0600, dir 0700)
   aglog mcp                                      MCP stdio server (tools:
                                                  aglog_query, aglog_log,
                                                  aglog_know, aglog_artifact,

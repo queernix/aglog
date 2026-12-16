@@ -468,6 +468,26 @@ measured against the live DB, was ~54s), but any slow-but-legitimate
 handler now either completes inside 120s or fails with a real RST that is
 at least attributable, instead of a guaranteed mid-flight reset at 30s.
 
+### Unix-domain socket listener
+
+`aglog serve --unix-socket PATH` serves the same API on a unix-domain
+socket instead of loopback TCP; `--port` and `--unix-socket` are mutually
+exclusive. The socket is 0600; parent directories the server creates are
+0700 (a pre-existing directory keeps its mode). A stale socket from a
+killed server is replaced at startup; a live socket is refused (never
+unlinked out from under its owner); a non-socket file at PATH is refused
+and left untouched. Paths are capped at 103 bytes (the macOS/BSD
+`sun_path` limit; Linux allows 107) — longer paths fail with an explicit
+error instead of `bind: invalid argument`.
+
+**TESTED** (2026-12-16, scratch socket, live DB read): authed
+`GET /api/v1/meta` over the socket → 200, unauthenticated → 401, SIGTERM
+left a stale socket that the next start replaced and served from.
+
+    aglog serve --unix-socket /Users/you/Library/Application\ Support/aglog/aglog.sock
+
+The shell expands `~`; supervisors should pass an absolute path.
+
 ## 8. Test instances (:6364 + named) — the separation directive
 
 Suites never run against the dogfood stack. **TESTED** (2026-12-03,
